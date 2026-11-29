@@ -72,6 +72,19 @@ Tests: `cd backend && ../.venv/bin/python -m pytest -q` (full end-to-end flow on
 
 Picking models: small local OCR models (e.g. `glm-ocr`) transcribe well but are weak at judging an image's intent. For vision prefer a general VLM (Claude, GPT-4.1, `qwen2.5vl`, `llama3.2-vision`). For scoring, use the strongest model you have.
 
+**Parallel processing.** Shortlisting runs many ideas at once, each idea's documents side by side, and image descriptions alongside scoring. Tune it on the same page; changes apply to running jobs within a few seconds. A live gauge shows calls in flight and waiting.
+
+| Setting | Default | Guidance |
+|---|---|---|
+| Ideas processed at once | 4 (`HRS_LLM_CONCURRENCY`) | Raise until the call limits below are kept busy |
+| Documents per idea at once | 3 | |
+| Simultaneous text-model calls | 8 | Cloud APIs / LiteLLM: 8–32. One local Ollama GPU: 1–2 (raise `OLLAMA_NUM_PARALLEL` to go higher) |
+| Simultaneous vision-model calls | 4 | Separate budget so images never hold up scoring |
+| Document conversions at once | 2 | CPU/RAM bound. The Docling library converts one file at a time; docling-serve, MinerU and HTTP services can run several |
+| Final submissions evaluated at once | 3 | |
+
+If the provider answers *429 / rate limit / overloaded*, the call waits and retries with back-off instead of failing the idea. The page shows how often this happened in the last 15 minutes; if it keeps happening, lower the call limits.
+
 ## Attachments
 
 The `Attachments` cell may hold several references separated by `;`, `|` or new lines:

@@ -2,24 +2,21 @@
 from __future__ import annotations
 
 import logging
-import threading
+import random
+import time
+from typing import Callable, TypeVar
 
-from .. import settings_store
+from .. import concurrency, settings_store
 from ..config import get_settings
 from ..db import SessionLocal
 from ..models import LLMUsage
 from .base import LLMError, LLMProvider, LLMResult
 
+T = TypeVar("T")
+
 log = logging.getLogger(__name__)
 PROVIDERS = ("anthropic", "openai", "openai_compatible", "azure", "ollama", "mock")
-_sem: threading.BoundedSemaphore | None = None
-
-
-def _semaphore() -> threading.BoundedSemaphore:
-    global _sem
-    if _sem is None:
-        _sem = threading.BoundedSemaphore(max(1, get_settings().llm_concurrency))
-    return _sem
+THROTTLE_RETRIES = 4  # extra attempts after a provider says "slow down" (on top of the SDK's own retries)
 
 
 def _legacy_provider(name: str, model: str = "", fast_model: str = "") -> LLMProvider:
@@ -84,10 +81,12 @@ def embedding_provider() -> tuple[LLMProvider | None, str]:
 
 
 class LLM:
-    """Thin facade: concurrency limit, one JSON retry, usage accounting."""
+    """Thin facade: per-role concurrency limit, back-off on rate limits, one JSON retry, usage accounting."""
 
-    def __init__(self, provider: LLMProvider | None = None):
+    def __init__(self, provider: LLMProvider | None = None, role: str = "text"):
         self.p = provider or build_provider()
+        self.role = role
+        self.limiter = concurrency.for_role(role)
 
     @property
     def label(self) -> str:
@@ -103,14 +102,27 @@ class LLM:
         except Exception:  # usage logging must never break the pipeline
             log.exception("failed to record LLM usage")
 
+    def _call(self, task: str, fn: Callable[[], T]) -> T:
+        """Run one provider call inside a concurrency slot; on 429/overloaded wait (outside the slot) and retry."""
+        for attempt in range(THROTTLE_RETRIES + 1):
+            with self.limiter.slot():
+                try:
+                    return fn()
+                except Exception as e:
+                    self._record(task, None, False)
+                    if attempt >= THROTTLE_RETRIES or not concurrency.is_throttle(e):
+                        raise
+                    concurrency.note_throttle(self.role)
+            delay = min(60.0, 2.0 * 2 ** attempt) * random.uniform(0.75, 1.25)
+            log.warning("%s rate-limited on %s; retrying in %.0fs (lower the parallel limit if this repeats)",
+                        self.label, task, delay)
+            time.sleep(delay)
+        raise AssertionError("unreachable")
+
     def text(self, system: str, user: str, *, task: str, fast: bool = False,
              max_tokens: int = 8000, ctx: dict | None = None) -> str:
-        with _semaphore():
-            try:
-                res = self.p.complete_text(system, user, task=task, fast=fast, max_tokens=max_tokens, ctx=ctx)
-            except Exception:
-                self._record(task, None, False)
-                raise
+        res = self._call(task, lambda: self.p.complete_text(system, user, task=task, fast=fast,
+                                                            max_tokens=max_tokens, ctx=ctx))
         self._record(task, res, True)
         return res.text
 
@@ -118,28 +130,21 @@ class LLM:
              max_tokens: int = 16000, ctx: dict | None = None) -> dict:
         last: Exception | None = None
         for attempt in range(2):
-            with _semaphore():
-                try:
-                    res = self.p.complete_json(system, user, schema, task=task, fast=fast,
-                                               max_tokens=max_tokens, ctx=ctx)
-                    self._record(task, res, True)
-                    return res.data or {}
-                except LLMError as e:
-                    self._record(task, None, False)
-                    last = e
-                    if "invalid JSON" not in str(e) and "no JSON" not in str(e):
-                        raise
+            try:
+                res = self._call(task, lambda: self.p.complete_json(system, user, schema, task=task, fast=fast,
+                                                                    max_tokens=max_tokens, ctx=ctx))
+                self._record(task, res, True)
+                return res.data or {}
+            except LLMError as e:
+                last = e
+                if "invalid JSON" not in str(e) and "no JSON" not in str(e):
+                    raise
         raise last  # type: ignore[misc]
-
 
     def vision_json(self, system: str, user: str, images: list[tuple[bytes, str]], schema: dict, *, task: str,
                     max_tokens: int = 8000, ctx: dict | None = None) -> dict:
-        with _semaphore():
-            try:
-                res = self.p.complete_vision_json(system, user, images, schema, task=task, max_tokens=max_tokens, ctx=ctx)
-            except Exception:
-                self._record(task, None, False)
-                raise
+        res = self._call(task, lambda: self.p.complete_vision_json(system, user, images, schema, task=task,
+                                                                   max_tokens=max_tokens, ctx=ctx))
         self._record(task, res, True)
         return res.data or {}
 
@@ -150,4 +155,4 @@ def get_llm() -> LLM:
 
 def get_vision_llm() -> LLM:
     """Vision may use a different connection/model than text (e.g. text on LiteLLM, images on local Ollama)."""
-    return LLM(_resolve("vision"))
+    return LLM(_resolve("vision"), role="vision")

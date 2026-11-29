@@ -9,6 +9,9 @@ engine = create_engine(
     settings.database_url,
     connect_args={"check_same_thread": False, "timeout": 30} if _is_sqlite else {},
     pool_pre_ping=True,
+    # Parallel pipelines hold one connection per busy worker (ideas x documents). SQLite connections
+    # are cheap file handles, so never make a worker wait for one; writes still serialise in SQLite.
+    **({"pool_size": 10, "max_overflow": -1} if _is_sqlite else {"pool_size": 10, "max_overflow": 40}),
 )
 
 if _is_sqlite:

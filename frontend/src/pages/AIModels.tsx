@@ -82,6 +82,8 @@ export default function AIModels() {
         </div>
       </div>
 
+      <ParallelCard />
+
       <ConnectionModal edit={edit} kinds={kinds} onClose={() => setEdit(null)} onSaved={() => { setEdit(null); load(); }} />
     </div>
   );
@@ -251,5 +253,70 @@ function ConnectionModal({ edit, kinds, onClose, onSaved }: { edit: (typeof EMPT
         <div className="flex justify-end gap-2"><button className="btn-ghost" onClick={onClose}>Cancel</button><button className="btn-primary" disabled={!f.name.trim()} onClick={save}>Save connection</button></div>
       </div>
     </Modal>
+  );
+}
+
+interface Parallel {
+  values: Record<string, number>;
+  limits: Record<string, { label: string; min: number; max: number }>;
+  in_use: Record<"text" | "vision" | "extract", { active: number; waiting: number; limit: number }>;
+  throttled_15min: Record<string, number>;
+}
+const PARALLEL_HINTS: Record<string, string> = {
+  parallel_ideas: "Ideas a shortlisting or re-score job works on at the same time.",
+  parallel_docs: "Attachments of one idea that are fetched, converted and summarised side by side.",
+  llm_max_concurrent: "Calls in flight to the scoring/wiki model across the whole server. Raise this for cloud APIs and LiteLLM; keep it at 1 or 2 for a single local Ollama GPU.",
+  vision_max_concurrent: "Image and diagram descriptions in flight. Kept separate so images never hold up scoring.",
+  extract_max_concurrent: "Document conversions at once. CPU and RAM bound. The Docling library converts one file at a time per server; docling-serve, MinerU and custom HTTP services can run several.",
+  parallel_eval: "Final submissions the Phase 2 evaluator works on at once.",
+};
+
+function ParallelCard() {
+  const [st, setSt] = useState<Parallel | null>(null);
+  const [draft, setDraft] = useState<Record<string, number>>({});
+  const [err, setErr] = useState<string | null>(null);
+  const [msg, setMsg] = useState("");
+  const dirty = useRef(false);
+  const load = useCallback(() => api.get<Parallel>("/api/llm/parallel").then((r) => { setSt(r); if (!dirty.current) setDraft(r.values); }), []);
+  useEffect(() => {
+    load().catch((e) => setErr(e.message));
+    const t = setInterval(() => { load().catch(() => {}); }, 3000);
+    return () => clearInterval(t);
+  }, [load]);
+  if (!st) return null;
+  async function save() {
+    setErr(null); setMsg("");
+    try { const r = await api.put<Parallel>("/api/llm/parallel", draft); dirty.current = false; setSt(r); setDraft(r.values); setMsg("Saved. Running jobs pick this up within a few seconds."); }
+    catch (e) { setErr((e as Error).message); }
+  }
+  const throttled = (st.throttled_15min.text || 0) + (st.throttled_15min.vision || 0);
+  const Gauge = ({ name, k }: { name: string; k: "text" | "vision" | "extract" }) => {
+    const u = st.in_use[k];
+    return (
+      <div className="flex-1 min-w-[150px]">
+        <div className="flex justify-between text-xs"><span>{name}</span><span className="tabular-nums text-muted">{u.active}/{u.limit}{u.waiting ? ` · ${u.waiting} waiting` : ""}</span></div>
+        <div className="h-1.5 rounded-full bg-slate-100 overflow-hidden mt-1"><div className="h-full bg-brand-500 transition-all" style={{ width: `${Math.min(100, (u.active / Math.max(1, u.limit)) * 100)}%` }} /></div>
+      </div>
+    );
+  };
+  return (
+    <div className="card p-4 space-y-4">
+      <div><div className="font-semibold">Parallel processing</div>
+        <p className="text-xs text-muted">How much AI work runs at the same time. Higher is faster until the model endpoint or this server becomes the bottleneck. Changes apply to running jobs within a few seconds.</p></div>
+      <div className="flex flex-wrap gap-4 rounded-lg bg-slate-50 border border-line p-3">
+        <Gauge name="Text-model calls" k="text" /><Gauge name="Vision calls" k="vision" /><Gauge name="Conversions" k="extract" />
+      </div>
+      {throttled > 0 && <p className="text-xs text-amber-700">The model provider asked us to slow down {throttled}× in the last 15 minutes (rate limit / overloaded). Calls are retried automatically, but lowering the simultaneous-call limits will usually finish sooner.</p>}
+      <div className="grid md:grid-cols-2 gap-x-6 gap-y-3">
+        {Object.entries(st.limits).map(([k, l]) => (
+          <div key={k} className="grid grid-cols-[1fr_88px] gap-3 items-start">
+            <div><label className="text-sm font-medium" htmlFor={`par-${k}`}>{l.label}</label><p className="text-xs text-muted">{PARALLEL_HINTS[k]}</p></div>
+            <input id={`par-${k}`} className="input tabular-nums" type="number" min={l.min} max={l.max} value={draft[k] ?? ""}
+              onChange={(e) => { dirty.current = true; setDraft({ ...draft, [k]: Number(e.target.value) }); }} />
+          </div>))}
+      </div>
+      <ErrorNote error={err} />{msg && <div className="text-sm text-emerald-700">{msg}</div>}
+      <div className="flex justify-end"><button className="btn-primary" onClick={save}>Save parallel settings</button></div>
+    </div>
   );
 }

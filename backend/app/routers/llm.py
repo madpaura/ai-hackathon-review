@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .. import settings_store
+from .. import concurrency, settings_store
 from ..auth import require_admin
 from ..db import get_db
 from ..llm import connections as cx
@@ -170,6 +170,29 @@ class RolesIn(BaseModel):
     vision: RoleIn
     embedding: RoleIn
     effort: str = "medium"
+
+
+@router.get("/parallel")
+def get_parallel(_: User = Depends(require_admin)):
+    """Current parallelism limits, live usage (calls in flight / waiting) and recent provider throttling."""
+    return concurrency.status()
+
+
+@router.put("/parallel")
+def put_parallel(body: dict[str, int], db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    clean: dict[str, int] = {}
+    for k, v in body.items():
+        if k not in concurrency.LIMITS:
+            raise HTTPException(400, f"Unknown setting '{k}'")
+        label, lo, hi = concurrency.LIMITS[k]
+        if not isinstance(v, int) or isinstance(v, bool) or not lo <= v <= hi:
+            raise HTTPException(400, f"{label} must be a whole number from {lo} to {hi}")
+        clean[k] = v
+    settings_store.set_many(db, clean)
+    db.add(AuditEvent(actor_name=user.username, action="llm.parallel", details=clean))
+    db.commit()
+    concurrency.invalidate()  # running jobs pick the new limits up within a second
+    return concurrency.status()
 
 
 @router.put("/roles")

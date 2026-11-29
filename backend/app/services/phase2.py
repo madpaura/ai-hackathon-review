@@ -8,6 +8,7 @@ from pathlib import Path
 
 from sqlalchemy import select
 
+from .. import concurrency
 from ..config import get_settings
 from ..db import SessionLocal
 from ..llm.factory import get_llm
@@ -168,7 +169,7 @@ def job_evaluate(ctx: jobs.JobContext) -> dict:
     ctx.set_total(len(ids), f"Evaluating {len(ids)} final submissions")
     force = bool(ctx.params.get("force"))
     try:
-        r = ctx.run_parallel(lambda i: evaluate_idea(i, force), ids, min(3, get_settings().llm_concurrency), "submission")
+        r = ctx.run_parallel(lambda i: evaluate_idea(i, force), ids, lambda: concurrency.value("parallel_eval"), "submission")
     finally:
         rank_phase2()  # keep the leaderboard consistent with whatever was evaluated, even on cancel
     failed = r["failed"]

@@ -6,12 +6,13 @@ import json
 import logging
 import re
 
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..config import get_settings
+from .. import concurrency
 from ..db import SessionLocal
 from ..llm.base import LLMError
 from ..llm.factory import LLM, get_llm
@@ -68,7 +69,8 @@ def extract_attachment(db: Session, att: Attachment, force: bool = False) -> Non
         return
     if force or att.extract_status != "ok" or not (att.raw_md or att.extracted_md):
         try:
-            res = extract.run(Path(att.stored_path))
+            with concurrency.EXTRACT.slot():  # heavy CPU/RAM work: cap server-wide
+                res = extract.run(Path(att.stored_path))
             att.extractor = res.extractor
             vision.register_images(db, att, res)
             att.extract_status, att.extract_error = "ok", ""
@@ -177,6 +179,27 @@ def score_idea(db: Session, idea: Idea, llm: LLM, *, system: str | None = None, 
 
 
 # ---------------- orchestration ----------------
+def process_attachment(att_id: int, llm: LLM, force: bool = False) -> list[str]:
+    """fetch -> extract -> images -> doc wiki for one attachment, in its own session (runs in parallel)."""
+    errors: list[str] = []
+    with SessionLocal() as db:
+        att = db.get(Attachment, att_id)
+        if att is None:
+            return errors
+        if force and not att.source.startswith("upload:"):
+            att.fetch_status = "pending"  # re-fetch: the source file may have been replaced
+        attachments.fetch(att)
+        db.commit()
+        extract_attachment(db, att, force=force)
+        db.commit()
+        try:
+            doc_wiki(db, att, llm, force)
+        except LLMError as e:
+            errors.append(f"wiki {att.filename}: {e}")
+        db.commit()
+    return errors
+
+
 def process_idea(idea_id: int, *, force: bool = False, score_only: bool = False) -> str | None:
     """Run the full pipeline for one idea in its own session. Returns error text or None."""
     llm = get_llm()
@@ -189,17 +212,17 @@ def process_idea(idea_id: int, *, force: bool = False, score_only: bool = False)
             if not score_only:
                 system_advance(db, idea, "PROCESSING", "Pipeline started")
                 db.commit()
-                for att in [a for a in idea.attachments if a.phase == 1]:
-                    if force and not att.source.startswith("upload:"):
-                        att.fetch_status = "pending"  # re-fetch: the source file may have been replaced
-                    attachments.fetch(att)
-                    extract_attachment(db, att, force=force)
-                    db.commit()
-                    try:
-                        doc_wiki(db, att, llm, force)
-                    except LLMError as e:
-                        errors.append(f"wiki {att.filename}: {e}")
-                    db.commit()
+                att_ids = [a.id for a in idea.attachments if a.phase == 1]
+                n = min(len(att_ids), concurrency.value("parallel_docs"))
+                if n > 1:
+                    with ThreadPoolExecutor(max_workers=n, thread_name_prefix=f"idea{idea_id}") as pool:
+                        for errs in pool.map(lambda a: process_attachment(a, llm, force), att_ids):
+                            errors.extend(errs)
+                else:
+                    for a in att_ids:
+                        errors.extend(process_attachment(a, llm, force))
+                db.expire_all()  # attachments were updated in their own sessions
+                idea = db.get(Idea, idea_id)
                 idea_wiki(db, idea, llm, force)
                 db.commit()
             score_idea(db, idea, llm, force=force or score_only)
@@ -228,7 +251,7 @@ def _target_ids(params: dict) -> list[int]:
 
 def _run_batch(ctx: jobs.JobContext, ids: list[int], **kw) -> dict:
     ctx.set_total(len(ids) + 1, f"Processing {len(ids)} ideas")
-    r = ctx.run_parallel(lambda i: process_idea(i, **kw), ids, get_settings().llm_concurrency, "idea")
+    r = ctx.run_parallel(lambda i: process_idea(i, **kw), ids, lambda: concurrency.value("parallel_ideas"), "idea")
     failed = r["failed"]
     ctx.message("Clustering & ranking")
     stats = analytics.run()

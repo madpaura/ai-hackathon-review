@@ -13,7 +13,7 @@ from pathlib import Path
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from .. import settings_store
+from .. import concurrency, settings_store
 from ..db import SessionLocal
 from ..llm.base import LLMError
 from ..llm.factory import get_vision_llm
@@ -117,7 +117,8 @@ def describe_pending(db: Session, att: Attachment, force: bool = False) -> None:
     if not todo:
         return
     db.commit()  # release the write lock before slow model calls
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    # The vision limiter caps calls server-wide; this pool only lets one document use its share.
+    with ThreadPoolExecutor(max_workers=min(len(todo), concurrency.value("vision_max_concurrent"))) as pool:
         list(pool.map(lambda i: _describe_one(i, att.filename, label), todo))
     db.expire_all()
 

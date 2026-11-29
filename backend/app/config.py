@@ -34,7 +34,14 @@ class Settings(BaseSettings):
     llm_model: str = ""  # strong model (scoring, evaluation)
     llm_model_fast: str = ""  # cheap model (wikis, cluster names)
     llm_effort: str = "medium"  # anthropic effort: low|medium|high|xhigh|max
-    llm_concurrency: int = 4
+    llm_concurrency: int = 4  # legacy: default for parallel_ideas
+    # Parallelism defaults (live-tunable in Admin > AI models > Parallel processing)
+    parallel_ideas: int = 0  # 0 = llm_concurrency
+    parallel_docs: int = 3
+    llm_max_concurrent: int = 8
+    vision_max_concurrent: int = 4
+    extract_max_concurrent: int = 2
+    parallel_eval: int = 3
     embedding_provider: str = "local"  # local | openai | azure | ollama
     embedding_model: str = ""
 

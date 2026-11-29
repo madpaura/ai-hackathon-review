@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import threading
+import time
 import traceback
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from typing import Callable
@@ -69,42 +70,64 @@ class JobContext:
         if self.is_cancelled():
             raise Cancelled()
 
-    def run_parallel(self, fn: Callable[[int], str | None], ids: list[int], workers: int, noun: str = "item") -> dict:
-        """Run fn(id) for each id on a thread pool, honouring cancel requests within ~1s.
+    def run_parallel(self, fn: Callable[[int], str | None], ids: list[int], workers: int | Callable[[], int],
+                     noun: str = "item") -> dict:
+        """Run fn(id) for each id in parallel, honouring cancel requests within ~1s.
 
-        Not-yet-started items are dropped on cancel; items already running finish (results stay
-        consistent). Returns {"done": n, "failed": {id: err}}; raises Cancelled with partial counts.
+        `workers` may be a callable: it is re-read every second, so an admin can raise or lower
+        parallelism while the job runs. Items are handed out one at a time; on cancel, nothing new
+        starts and items already running finish (results stay consistent).
+        Returns {"done": n, "failed": {id: err}}; raises Cancelled with partial counts.
         """
+        want = workers if callable(workers) else (lambda: workers)
         failed: dict[int, str] = {}
         done = 0
-        pool = ThreadPoolExecutor(max_workers=max(1, workers), thread_name_prefix=f"job{self.job_id}")
-        futs = {pool.submit(fn, i): i for i in ids}
-        pending = set(futs)
+        queue = list(ids)
+        queue.reverse()  # pop() from the end keeps the original order
+        cap = max(1, min(len(ids), 64))
+        pool = ThreadPoolExecutor(max_workers=cap, thread_name_prefix=f"job{self.job_id}")
+        running: dict = {}
         cancelled = False
+        started = time.monotonic()
         try:
-            while pending:
-                finished, pending = wait(pending, timeout=1.0, return_when=FIRST_COMPLETED)
+            while queue or running:
+                if not cancelled:
+                    limit = max(1, min(cap, int(want())))
+                    while queue and len(running) < limit:
+                        i = queue.pop()
+                        running[pool.submit(fn, i)] = i
+                if not running:
+                    break
+                finished, _ = wait(set(running), timeout=1.0, return_when=FIRST_COMPLETED)
                 for f in finished:
-                    if f.cancelled():
-                        continue
+                    i = running.pop(f)
                     done += 1
                     err = f.exception() or f.result()
                     if err:
-                        failed[futs[f]] = str(err)
-                    self.advance(f"{len(failed)} failed so far" if failed else "")
+                        failed[i] = str(err)
+                if finished and not cancelled:
+                    self.advance(self._eta(done, len(ids), len(running), len(failed), started, noun), n=len(finished))
                 if not cancelled and self.is_cancelled():
                     cancelled = True
-                    for f in pending:
-                        f.cancel()  # only affects items that haven't started
-                    running = sum(1 for f in pending if not f.cancelled())
-                    self.message(f"Cancelling: finishing {running} {noun}(s) already in progress" if running
+                    queue.clear()
+                    self.message(f"Cancelling: finishing {len(running)} {noun}(s) already in progress" if running
                                  else "Cancelling")
-                    pending = {f for f in pending if not f.cancelled()}
         finally:
             pool.shutdown(wait=True, cancel_futures=True)
         if cancelled:
             raise Cancelled({"done": done, "skipped": len(ids) - done, "failed": failed})
         return {"done": done, "failed": failed}
+
+    @staticmethod
+    def _eta(done: int, total: int, running: int, failed: int, started: float, noun: str) -> str:
+        parts = [f"{running} {noun}s in parallel" if running != 1 else f"1 {noun} running"] if running else []
+        left = total - done
+        if done and left:
+            secs = (time.monotonic() - started) / done * left
+            parts.append(f"~{max(1, round(secs / 60))} min left" if secs >= 90 else f"~{max(5, round(secs / 5) * 5)} s left")
+        if failed:
+            parts.append(f"{failed} failed")
+        return " · ".join(parts)
 
 
 def register(kind: str):
