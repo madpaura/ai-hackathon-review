@@ -27,6 +27,9 @@ function fromLocalInput(v: string) {
   return `${v}:00${sign}${p(off / 60)}:${p(off % 60)}`;
 }
 
+/** Public address of this app including any sub-path, e.g. https://host/hackathon */
+const APP_URL = window.location.origin + import.meta.env.BASE_URL.replace(/\/$/, "");
+
 export default function FinalRoundSetup() {
   const [cfg, setCfg] = useState<Cfg | null>(null);
   const [specs, setSpecs] = useState<Record<string, Spec>>({});
@@ -61,9 +64,11 @@ export default function FinalRoundSetup() {
           <div><label className="label">Contact email shown to teams</label><input className="input" value={cfg.contact_email} onChange={(e) => set({ contact_email: e.target.value })} placeholder="hackathon@yourcompany.com" /></div>
         </div>
         <div><label className="label">Portal base URL (used to build links in emails)</label>
-          <input className="input font-mono !text-xs" value={cfg.portal_base_url} onChange={(e) => set({ portal_base_url: e.target.value })} placeholder={window.location.origin} />
-          <p className="text-xs text-muted mt-0.5">The address teams reach this app at, e.g. https://hackathon-review.yourcompany.com. Links look like <code>{(cfg.portal_base_url || window.location.origin).replace(/\/$/, "")}/submit/&lt;private-token&gt;</code>.
-            {!cfg.portal_base_url && <> <button className="underline text-brand-700" onClick={() => set({ portal_base_url: window.location.origin })}>Use {window.location.origin}</button></>}</p></div>
+          <input className="input font-mono !text-xs" value={cfg.portal_base_url} onChange={(e) => set({ portal_base_url: e.target.value })} placeholder={APP_URL} />
+          <p className="text-xs text-muted mt-0.5">The address teams reach this app at, e.g. https://hackathon-review.yourcompany.com. Links look like <code>{(cfg.portal_base_url || APP_URL).replace(/\/$/, "")}/submit/&lt;private-token&gt;</code>.
+            {!cfg.portal_base_url && <> <button className="underline text-brand-700" onClick={() => set({ portal_base_url: APP_URL })}>Use {APP_URL}</button></>}
+            {cfg.portal_base_url && import.meta.env.BASE_URL !== "/" && !cfg.portal_base_url.replace(/\/$/, "").endsWith(import.meta.env.BASE_URL.replace(/\/$/, "")) &&
+              <span className="block text-amber-700">This app is served under {import.meta.env.BASE_URL}. The base URL should normally end with it, e.g. {APP_URL}</span>}</p></div>
       </div>
 
       <div className="card p-4 space-y-3">

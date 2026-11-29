@@ -125,7 +125,7 @@ function Submissions({ onChange }: { onChange: () => void }) {
               {["source", "doc", "video"].map((k) => <td key={k} className="text-center">{r.artifacts[k] ? <span className="text-emerald-700">✓</span> : <span className="text-slate-300">—</span>}</td>)}
               <td className="text-xs">{r.submitted_at ? fmtDate(r.submitted_at) : <span className="text-muted">—</span>}</td>
               <td className="whitespace-nowrap pr-3 text-right">
-                <a className="btn-ghost" href={`/final/preview/${r.idea_id}`} target="_blank" rel="noreferrer" title="See the team's page exactly as they will (read-only; doesn't count as a visit)">Preview</a>
+                <Link className="btn-ghost" to={`/final/preview/${r.idea_id}`} target="_blank" rel="noreferrer" title="See the team's page exactly as they will (read-only; doesn't count as a visit)">Preview</Link>
                 <button className="btn-ghost ml-1" onClick={() => copy(r)}>{copied === r.idea_id ? "Copied ✓" : "Copy link"}</button>
                 <button className="btn-ghost ml-1" title="Create a new link. The old one stops working immediately."
                   onClick={() => act(`/api/final-round/links/${r.idea_id}/regenerate`, {}, () => `New link created for ${r.project_id}. The old link no longer works. Use Copy link or Email submission links to share it.`)}>↻</button>
