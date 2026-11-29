@@ -4,7 +4,10 @@ services:
       context: .
       args:
         WITH_DOCLING: "0"   # set to "1" for Docling extraction (layout, tables, OCR; larger image)
-    ports: ["8000:8000"]
+        HRS_BASE_PATH: ${HRS_BASE_PATH:-/}   # sub-path from .env; rebuild the UI after changing it
+        http_proxy: http://107.99.41.47:3128    # fleet proxy — required for apt/npm/pip inside build
+        https_proxy: http://107.99.41.47:3128
+    ports: ["9812:8000"]
     env_file: .env
     environment:
       HRS_DATA_DIR: /data
@@ -14,8 +17,13 @@ services:
       - review-data:/data
       - ./samples/out:/attachments:ro   # mount your shared attachments folder here
   # Optional: Docling as a separate service (set Admin > Extraction > docling-serve URL to http://docling-serve:5001)
-  # docling-serve:
-  #   image: quay.io/docling-project/docling-serve
-  #   ports: ["5001:5001"]
+  docling-serve:
+    image: quay.io/docling-project/docling-serve
+    init: true
+    shm_size: "1gb"
+    restart: unless-stopped
+    environment:
+      DOCLING_SERVE_ENABLE_UI: "false"
+    ports: ["9813:5001"]
 volumes:
   review-data:

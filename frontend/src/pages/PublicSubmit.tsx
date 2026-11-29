@@ -56,7 +56,7 @@ function uploadWithProgress(url: string, file: File, onProgress: (p: number) => 
 /** Team-facing page. With `preview`, an admin sees exactly what the team sees, with every action disabled. */
 export default function PublicSubmit({ preview = false }: { preview?: boolean }) {
   const { token = "", id = "" } = useParams();
-  const base = `/api/public/submission/${encodeURIComponent(token)}`;
+  const base = `${import.meta.env.BASE_URL.replace(/\/$/, "")}/api/public/submission/${encodeURIComponent(token)}`;
   const [v, setV] = useState<View | null>(null);
   const [notFound, setNotFound] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);

@@ -100,7 +100,7 @@ function ExtractionSettings() {
         <p className="text-xs text-muted">Diagrams, charts, screenshots, photos and scanned pages inside documents are sent to a vision model. It explains what each image shows and why it is there, reads its text and numbers, and judges whether it is evidence. The explanation is inserted where the image appears, so the wiki and the scorer use it. Icons, logos, blank and repeated images are skipped.</p>
         <div className="grid md:grid-cols-5 gap-3">
           <div><label className="label">Mode</label><select className="input" value={String(v.image_mode ?? "vision")} onChange={(e) => set("image_mode", e.target.value)}><option value="vision">Explain images</option><option value="off">Off (text only)</option></select></div>
-          <div className="md:col-span-2 text-xs text-muted pt-5">Which vision model (connection and model) is set in <a className="text-brand-700 underline" href="/admin?tab=ai-models">Admin → AI models</a>.</div>
+          <div className="md:col-span-2 text-xs text-muted pt-5">Which vision model (connection and model) is set in <a className="text-brand-700 underline" href={`${import.meta.env.BASE_URL.replace(/\/$/, "")}/admin?tab=ai-models`}>Admin → AI models</a>.</div>
           <div><label className="label">Min image size (px)</label><input className="input" type="number" value={Number(v.image_min_px ?? 80)} onChange={(e) => set("image_min_px", Number(e.target.value))} /></div>
           <div><label className="label">Max images per document</label><input className="input" type="number" value={Number(v.image_max_per_doc ?? 25)} onChange={(e) => set("image_max_per_doc", Number(e.target.value))} /></div>
         </div>

@@ -87,7 +87,7 @@ function Submissions({ onChange }: { onChange: () => void }) {
   }
   async function copy(r: LinkRow) {
     const { url } = await api.get<{ url: string }>(`/api/final-round/links/${r.idea_id}`);
-    const full = url.startsWith("/") ? window.location.origin + url : url;
+    const full = url.startsWith("/") ? window.location.origin + import.meta.env.BASE_URL.replace(/\/$/, "") + url : url;
     try { await navigator.clipboard.writeText(full); setCopied(r.idea_id); setTimeout(() => setCopied(null), 1500); }
     catch { setMsg(`Link for ${r.project_id}: ${full}`); }
     load();
@@ -100,7 +100,7 @@ function Submissions({ onChange }: { onChange: () => void }) {
         <b>Portal {data.portal_open ? "open" : "closed"}</b>
         {data.deadline && <span>Deadline {fmtDate(data.deadline)}{data.deadline_passed ? " (passed)" : ""}</span>}
         <span>{counts.active}/{data.links.length} links active · {counts.visited} visited · {counts.submitted} submitted</span>
-        <a className="underline text-brand-700 ml-auto" href="/admin?tab=final-round">Rules, deadline & portal settings →</a>
+        <a className="underline text-brand-700 ml-auto" href={`${import.meta.env.BASE_URL.replace(/\/$/, "")}/admin?tab=final-round`}>Rules, deadline &amp; portal settings →</a>
       </div>
       <div className="flex flex-wrap gap-2 items-center">
         <span className="text-sm text-muted">{sel.size} selected</span>

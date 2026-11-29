@@ -19,10 +19,11 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   let payload: BodyInit | undefined;
   if (body instanceof FormData || body instanceof URLSearchParams) payload = body;
   else if (body !== undefined) { headers["Content-Type"] = "application/json"; payload = JSON.stringify(body); }
-  const res = await fetch(path, { method, headers, body: payload });
-  if (res.status === 401 && !path.endsWith("/auth/login") && !window.location.pathname.startsWith("/submit/")) {
+  const base = import.meta.env.BASE_URL; // "/hackathon/" in prod builds; "/" in dev
+  const res = await fetch(path.startsWith("/") ? base.replace(/\/$/, "") + path : path, { method, headers, body: payload });
+  if (res.status === 401 && !path.endsWith("/auth/login") && !window.location.pathname.startsWith(`${base}submit/`)) {
     setToken(null);
-    window.location.href = "/login";
+    window.location.href = `${base}login`;
   }
   if (!res.ok) {
     let msg = res.statusText;
