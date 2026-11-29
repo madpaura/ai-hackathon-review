@@ -117,3 +117,31 @@ def test_final_round_portal(client, admin_headers):
     assert client.get(P2).json()["reason"] == "link_inactive"
     client.put("/api/final-round/config", json={"portal_open": False, "allow_late": False, "deadline": ""}, headers=H)
     client.put("/api/email/config", json={"enabled": False}, headers=H)
+
+
+def test_admin_preview_is_read_only(client, admin_headers):
+    H = admin_headers
+    _ensure_ideas(client, H)
+    idea = next(i for i in client.get("/api/ideas", headers=H).json() if i["status"] in ("AI_SCREENED", "IN_REVIEW"))
+    assert client.get(f"/api/final-round/preview/{idea['id']}", headers=H).status_code == 409  # not shortlisted
+    client.post(f"/api/ideas/{idea['id']}/transition", json={"to": "SHORTLISTED", "reason": "ok"}, headers=H)
+
+    p = client.get(f"/api/final-round/preview/{idea['id']}", headers=H).json()
+    assert p["preview"] == {"link_exists": False, "link_active": False, "visits": 0}
+    assert p["idea"]["project_id"] == idea["project_id"] and p["guidelines_md"] and p["can_upload"] is False
+    # previewing never creates a link
+    row = next(x for x in client.get("/api/final-round/links", headers=H).json()["links"] if x["idea_id"] == idea["id"])
+    assert row["has_link"] is False
+
+    # once a link exists, previewing does not count as a team visit
+    client.get(f"/api/final-round/links/{idea['id']}", headers=H)
+    for _ in range(3):
+        client.get(f"/api/final-round/preview/{idea['id']}", headers=H)
+    row = next(x for x in client.get("/api/final-round/links", headers=H).json()["links"] if x["idea_id"] == idea["id"])
+    assert row["has_link"] and row["access_count"] == 0
+
+    # admin-only
+    client.post("/api/users", json={"username": "prev_rev", "password": "secret123", "role": "reviewer"}, headers=H)
+    tok = client.post("/api/auth/login", data={"username": "prev_rev", "password": "secret123"}).json()["access_token"]
+    assert client.get(f"/api/final-round/preview/{idea['id']}", headers={"Authorization": f"Bearer {tok}"}).status_code == 403
+    assert client.get(f"/api/final-round/preview/{idea['id']}").status_code == 401

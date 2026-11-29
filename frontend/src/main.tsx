@@ -34,6 +34,7 @@ createRoot(document.getElementById("root")!).render(
         <Routes>
           <Route path="/login" element={<Login />} />
           <Route path="/submit/:token" element={<PublicSubmit />} />
+          <Route path="/final/preview/:id" element={<Protected><PublicSubmit preview /></Protected>} />
           <Route element={<Protected><Layout /></Protected>}>
             <Route index element={<Dashboard />} />
             <Route path="ideas" element={<Ideas />} />

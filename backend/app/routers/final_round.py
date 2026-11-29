@@ -88,6 +88,22 @@ def regenerate(idea_id: int, db: Session = Depends(get_db), user: User = Depends
     return {"url": fr.url_for(fr.get_config(db), token, notify.get_config(db))}
 
 
+@admin.get("/preview/{idea_id}")
+def preview(idea_id: int, db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    """What the team sees on their portal page. Read-only: no visit is counted and no link is created."""
+    idea = get_idea(db, idea_id)
+    if idea.status not in PHASE2_STATES:
+        raise HTTPException(409, "Only shortlisted ideas have a submission page")
+    cfg = fr.get_config(db)
+    link = db.scalar(select(SubmissionLink).where(SubmissionLink.idea_id == idea.id))
+    exists = link is not None
+    if link is None:  # transient, never saved
+        link = SubmissionLink(idea_id=idea.id, token_hash="", active=False, access_count=0, notes="")
+    out = _view(db, link, idea, cfg)
+    out["preview"] = {"link_exists": exists, "link_active": bool(link.active), "visits": link.access_count or 0}
+    return out
+
+
 @admin.post("/invite")
 def invite(body: IdsIn, db: Session = Depends(get_db), user: User = Depends(require_admin)):
     """Queue 'your submission link' emails (FINAL_INVITE) for the selected shortlisted ideas."""

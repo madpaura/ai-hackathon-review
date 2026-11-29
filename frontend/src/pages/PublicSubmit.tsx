@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
+import { api } from "../api";
 import { Markdown } from "../components/ui";
 
 interface Art { id: number; filename: string; size_bytes: number; uploaded_at: string }
@@ -10,6 +11,7 @@ interface View {
   required: Record<string, boolean>; max_mb: Record<string, number>;
   artifacts_spec: Record<string, { label: string; ext: string[]; hint: string }>;
   artifacts: Record<string, Art | null>; repo_url: string; video_url: string; notes: string; submitted_at: string | null;
+  preview?: { link_exists: boolean; link_active: boolean; visits: number };
 }
 
 const REASONS: Record<string, string> = {
@@ -51,8 +53,9 @@ function uploadWithProgress(url: string, file: File, onProgress: (p: number) => 
   });
 }
 
-export default function PublicSubmit() {
-  const { token = "" } = useParams();
+/** Team-facing page. With `preview`, an admin sees exactly what the team sees, with every action disabled. */
+export default function PublicSubmit({ preview = false }: { preview?: boolean }) {
+  const { token = "", id = "" } = useParams();
   const base = `/api/public/submission/${encodeURIComponent(token)}`;
   const [v, setV] = useState<View | null>(null);
   const [notFound, setNotFound] = useState<string | null>(null);
@@ -63,15 +66,16 @@ export default function PublicSubmit() {
 
   const load = useCallback(async () => {
     try {
-      const r = await call<View>("GET", base);
+      const r = preview ? await api.get<View>(`/api/final-round/preview/${id}`) : await call<View>("GET", base);
       setV(r); setDetails({ repo_url: r.repo_url, video_url: r.video_url, notes: r.notes });
     } catch (e) { setNotFound((e as Error).message); }
-  }, [base]);
-  useEffect(() => { load(); document.title = "Final submission"; }, [load]);
+  }, [base, preview, id]);
+  useEffect(() => { load(); document.title = preview ? "Preview: final submission" : "Final submission"; }, [load, preview]);
 
   if (notFound) return <Shell><div className="card p-8 text-center"><h1 className="text-lg font-semibold">Link not valid</h1><p className="text-sm text-muted mt-2">{notFound}</p></div></Shell>;
   if (!v) return <Shell><p className="text-muted p-6">Loading…</p></Shell>;
 
+  const locked = preview || !v.can_upload;
   const required = ORDER.filter((k) => v.required[k]);
   const done = required.filter((k) => v.artifacts[k] || (k === "source" && v.repo_url) || (k === "video" && v.video_url));
   const ready = done.length === required.length;
@@ -92,6 +96,7 @@ export default function PublicSubmit() {
 
   return (
     <Shell>
+      {preview && v.preview && <PreviewBanner v={v} />}
       <div className="card p-6">
         <div className="text-xs text-muted font-mono">{v.idea.project_id}{v.idea.team ? ` · ${v.idea.team}` : ""}</div>
         <h1 className="text-xl font-semibold mt-1">{v.title}</h1>
@@ -101,7 +106,7 @@ export default function PublicSubmit() {
           {v.submitted_at ? <span className="chip px-3 py-1 bg-emerald-100 text-emerald-800">✓ Submitted {fmtWhen(v.submitted_at)}</span>
             : <span className="chip px-3 py-1 bg-slate-100 text-slate-700">{done.length}/{required.length} required items ready</span>}
         </div>
-        {!v.can_upload && <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">{REASONS[v.reason] || "Uploads are closed."}</div>}
+        {!v.can_upload && !preview && <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">{REASONS[v.reason] || "Uploads are closed."}</div>}
         {msg && <div className="mt-4 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800">{msg}</div>}
       </div>
 
@@ -113,26 +118,39 @@ export default function PublicSubmit() {
       </div>
 
       <div className="grid md:grid-cols-3 gap-4">
-        {ORDER.map((k) => <UploadCard key={k} kind={k} v={v} base={base} disabled={!v.can_upload} onDone={(r) => { setV(r); setErr(null); }} onError={setErr} />)}
+        {ORDER.map((k) => <UploadCard key={k} kind={k} v={v} base={base} disabled={locked} onDone={(r) => { setV(r); setErr(null); }} onError={setErr} />)}
       </div>
 
       <div className="card p-6 space-y-3">
         <div className="font-semibold">Optional details</div>
         <div className="grid md:grid-cols-2 gap-3">
-          <div><label className="label">Repository link</label><input className="input" disabled={!v.can_upload} value={details.repo_url} onChange={(e) => setDetails({ ...details, repo_url: e.target.value })} placeholder="https://github.com/org/repo (in addition to, or instead of, the zip)" /></div>
-          <div><label className="label">Video link (if over the size limit)</label><input className="input" disabled={!v.can_upload} value={details.video_url} onChange={(e) => setDetails({ ...details, video_url: e.target.value })} placeholder="https://…" /></div>
+          <div><label className="label">Repository link</label><input className="input" disabled={locked} value={details.repo_url} onChange={(e) => setDetails({ ...details, repo_url: e.target.value })} placeholder="https://github.com/org/repo (in addition to, or instead of, the zip)" /></div>
+          <div><label className="label">Video link (if over the size limit)</label><input className="input" disabled={locked} value={details.video_url} onChange={(e) => setDetails({ ...details, video_url: e.target.value })} placeholder="https://…" /></div>
         </div>
-        <div><label className="label">Notes for the panel</label><textarea className="input" rows={3} disabled={!v.can_upload} value={details.notes} onChange={(e) => setDetails({ ...details, notes: e.target.value })} placeholder="How to run it, test accounts, what to look at first…" /></div>
-        <div className="flex justify-end"><button className="btn-ghost" disabled={!v.can_upload} onClick={saveDetails}>Save details</button></div>
+        <div><label className="label">Notes for the panel</label><textarea className="input" rows={3} disabled={locked} value={details.notes} onChange={(e) => setDetails({ ...details, notes: e.target.value })} placeholder="How to run it, test accounts, what to look at first…" /></div>
+        <div className="flex justify-end"><button className="btn-ghost" disabled={locked} onClick={saveDetails}>Save details</button></div>
       </div>
 
       {err && <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800">{err}</div>}
       <div className="card p-6 flex flex-wrap items-center justify-between gap-3">
         <div className="text-sm">{ready ? "All required items are ready." : `Still needed: ${required.filter((k) => !done.includes(k)).map((k) => v.artifacts_spec[k].label).join(", ")}`}
           {v.submitted_at && <div className="text-xs text-muted">Already submitted. Submitting again records your latest files.</div>}</div>
-        <button className="btn-primary !px-5 !py-2" disabled={!v.can_upload || !ready || busy} onClick={submit}>{busy ? "Submitting…" : v.submitted_at ? "Re-submit" : "Submit final entry"}</button>
+        <button className="btn-primary !px-5 !py-2" disabled={locked || !ready || busy} onClick={submit}>{busy ? "Submitting…" : v.submitted_at ? "Re-submit" : "Submit final entry"}</button>
       </div>
     </Shell>
+  );
+}
+
+function PreviewBanner({ v }: { v: View }) {
+  const p = v.preview!;
+  const why = v.can_upload ? "Uploads are OPEN for this team right now." : REASONS[v.reason] || "Uploads are closed.";
+  return (
+    <div className="rounded-lg border-2 border-dashed border-brand-500 bg-brand-50 px-4 py-3 text-sm space-y-1">
+      <div className="font-semibold text-brand-700">Admin preview: this is what team {v.idea.project_id} sees. Buttons are disabled here.</div>
+      <div className={v.can_upload ? "text-emerald-700" : "text-amber-800"}><b>For the team:</b> {why}</div>
+      <div className="text-xs text-muted">Link {p.link_exists ? (p.link_active ? "active" : "created, not activated") : "not created yet (Copy link creates it)"} · team visits: {p.visits}.
+        {" "}Open the portal in Admin → Final round and activate links in Final Round → Submissions &amp; links.</div>
+    </div>
   );
 }
 
