@@ -20,6 +20,19 @@ Sign in as `admin` / `admin123` (set `HRS_ADMIN_PASSWORD` in `.env` before first
 
 Docker: `cp .env.example .env && docker compose up --build`. Mount your attachments folder at `/attachments`.
 
+### Deploying behind nginx under a sub-path (e.g. `/hackathon/`)
+
+1. In `.env`:
+   - `HRS_BASE_PATH=/hackathon/`
+   - `HRS_PORT=9812` (host port, published on 127.0.0.1 only)
+   - `HTTP_PROXY`/`HTTPS_PROXY` if builds must go through a proxy
+2. `docker compose up -d --build`. Rebuild whenever `HRS_BASE_PATH` changes, because the UI is built for it. `./run.sh` rebuilds automatically.
+3. Add `nginx-hackathon-location.conf` to your nginx `server {}` block. Its `proxy_pass` port must match `HRS_PORT`.
+4. In **Admin → Final round**, set **Portal base URL** to the public address including the sub-path, e.g. `https://host.example.com/hackathon`, so emailed submission links work.
+5. If you use docling-serve from compose, set its URL in Admin → Extraction to `http://docling-serve:5001`.
+
+Neither the app nor docling-serve (which has no authentication) is published beyond `127.0.0.1`; all traffic goes through nginx. If builds sit behind a TLS-intercepting proxy, its CA must be trusted inside the image (see `secds-ca.crt` in the Dockerfile).
+
 Tests: `cd backend && ../.venv/bin/python -m pytest -q` (full end-to-end flow on the offline mock provider).
 
 ## Choosing the LLM: Admin → AI models

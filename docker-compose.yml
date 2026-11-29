@@ -1,13 +1,15 @@
+# Deployment-specific values (sub-path, proxy, host ports) come from .env — see .env.example.
 services:
   review:
     build:
       context: .
       args:
         WITH_DOCLING: "0"   # set to "1" for Docling extraction (layout, tables, OCR; larger image)
-        HRS_BASE_PATH: ${HRS_BASE_PATH:-/}   # sub-path from .env; rebuild the UI after changing it
-        http_proxy: http://107.99.41.47:3128    # fleet proxy — required for apt/npm/pip inside build
-        https_proxy: http://107.99.41.47:3128
-    ports: ["9812:8000"]
+        HRS_BASE_PATH: ${HRS_BASE_PATH:-/}   # sub-path the UI is built for; rebuild after changing it
+        http_proxy: ${HTTP_PROXY:-}          # build-time proxy for apt/npm/pip (blank = direct)
+        https_proxy: ${HTTPS_PROXY:-}
+    # Loopback only: reach the app through the reverse proxy (nginx), never directly from the network.
+    ports: ["${HRS_BIND:-127.0.0.1}:${HRS_PORT:-8000}:8000"]
     env_file: .env
     environment:
       HRS_DATA_DIR: /data
@@ -16,7 +18,8 @@ services:
     volumes:
       - review-data:/data
       - ./samples/out:/attachments:ro   # mount your shared attachments folder here
-  # Optional: Docling as a separate service (set Admin > Extraction > docling-serve URL to http://docling-serve:5001)
+  # Docling as a separate service. In Admin > Extraction set the docling-serve URL to http://docling-serve:5001
+  # (the compose network name). It has no authentication, so it is only published on the host's loopback.
   docling-serve:
     image: quay.io/docling-project/docling-serve
     init: true
@@ -24,6 +27,6 @@ services:
     restart: unless-stopped
     environment:
       DOCLING_SERVE_ENABLE_UI: "false"
-    ports: ["9813:5001"]
+    ports: ["127.0.0.1:${DOCLING_PORT:-5001}:5001"]
 volumes:
   review-data:
