@@ -1,0 +1,404 @@
+"""Imports, pipeline jobs, prompts & rubric, settings, dashboard, export, audit, saved views."""
+from __future__ import annotations
+
+import statistics
+import tempfile
+import uuid
+from collections import Counter
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi.responses import Response
+from pydantic import BaseModel, Field
+from sqlalchemy import case, func, select
+from sqlalchemy.orm import Session
+
+from .. import settings_store
+from ..auth import get_current_user, require_admin, require_reviewer
+from ..config import get_settings
+from ..db import get_db
+from ..llm.base import LLMError
+from ..llm.factory import PROVIDERS, build_provider
+from ..models import (AuditEvent, Criterion, Idea, ImportBatch, Job, LLMUsage, PromptVersion, Review, SavedView,
+                      Transition, User)
+from ..services import export, extract, ingest, jobs, panel, phase1, prompts
+from ..services.extract import docling_available
+
+router = APIRouter(prefix="/api", tags=["admin"])
+
+
+# ---------------- imports ----------------
+def _upload_dir() -> Path:
+    d = get_settings().data_dir / "imports"
+    d.mkdir(parents=True, exist_ok=True)
+    return d
+
+
+@router.post("/imports/preview")
+async def import_preview(file: UploadFile = File(...), _: User = Depends(require_admin)):
+    suffix = Path(file.filename or "").suffix.lower()
+    if suffix not in (".xlsx", ".xlsm", ".xls", ".csv"):
+        raise HTTPException(400, "Upload an .xlsx or .csv file")
+    token = uuid.uuid4().hex
+    path = _upload_dir() / f"{token}{suffix}"
+    path.write_bytes(await file.read())
+    try:
+        result = ingest.preview(path)
+    except Exception as e:  # noqa: BLE001 — return parse errors to the UI
+        path.unlink(missing_ok=True)
+        raise HTTPException(400, f"Could not read file: {e}") from e
+    return {"token": f"{token}{suffix}", "filename": file.filename, **result}
+
+
+class CommitIn(BaseModel):
+    token: str
+    filename: str = ""
+    mapping: dict[str, str | None]
+    auto_process: bool = True
+
+
+@router.post("/imports/commit")
+def import_commit(body: CommitIn, db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    if "/" in body.token or ".." in body.token:
+        raise HTTPException(400, "Bad token")
+    path = _upload_dir() / body.token
+    if not path.exists():
+        raise HTTPException(404, "Upload expired; preview again")
+    try:
+        batch = ingest.commit(db, path, body.mapping, user, body.filename or body.token)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    db.add(AuditEvent(actor_name=user.username, action="import", target=batch.filename,
+                      details={"rows": batch.rows, "created": batch.created, "updated": batch.updated}))
+    db.commit()
+    job = None
+    if body.auto_process:
+        ids = list(db.scalars(select(Idea.id).where(Idea.import_batch_id == batch.id)))
+        job = jobs.submit("phase1_process", {"idea_ids": ids}, user.username)
+    return {"batch_id": batch.id, "rows": batch.rows, "created": batch.created, "updated": batch.updated,
+            "issues": batch.issues, "job_id": job.id if job else None}
+
+
+@router.get("/imports")
+def list_imports(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    return [{"id": b.id, "filename": b.filename, "rows": b.rows, "created": b.created, "updated": b.updated,
+             "issues": len(b.issues or []), "by": b.created_by, "at": b.created_at.isoformat()}
+            for b in db.scalars(select(ImportBatch).order_by(ImportBatch.id.desc()).limit(50))]
+
+
+# ---------------- pipeline & jobs ----------------
+class PipelineIn(BaseModel):
+    idea_ids: list[int] | None = None
+    force: bool = False
+
+
+@router.post("/pipeline/{kind}")
+def run_pipeline(kind: str, body: PipelineIn, user: User = Depends(require_admin)):
+    kinds = {"phase1": "phase1_process", "rescore": "phase1_rescore", "analytics": "analytics",
+             "phase2": "phase2_evaluate"}
+    if kind not in kinds:
+        raise HTTPException(404, f"Unknown pipeline {kind}")
+    job = jobs.submit(kinds[kind], body.model_dump(), user.username)
+    return {"job_id": job.id}
+
+
+def job_out(j: Job) -> dict:
+    return {"id": j.id, "kind": j.kind, "status": j.status, "progress": j.progress, "total": j.total,
+            "message": j.message, "error": j.error[:2000], "result": j.result, "created_by": j.created_by,
+            "created_at": j.created_at.isoformat(), "finished_at": j.finished_at.isoformat() if j.finished_at else None}
+
+
+@router.get("/jobs")
+def list_jobs(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    return [job_out(j) for j in db.scalars(select(Job).order_by(Job.id.desc()).limit(30))]
+
+
+@router.get("/jobs/{job_id}")
+def get_job(job_id: int, db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    j = db.get(Job, job_id)
+    if not j:
+        raise HTTPException(404, "Job not found")
+    return job_out(j)
+
+
+@router.post("/jobs/{job_id}/cancel")
+def cancel_job(job_id: int, db: Session = Depends(get_db), _: User = Depends(require_admin)):
+    j = db.get(Job, job_id)
+    if j and j.status in ("queued", "running"):
+        j.status = "cancelling"
+        db.commit()
+    return {"ok": True}
+
+
+# ---------------- prompts & rubric ----------------
+def pv_out(p: PromptVersion) -> dict:
+    return {"id": p.id, "key": p.key, "version": p.version, "system": p.system, "template": p.template,
+            "notes": p.notes, "active": p.active, "created_by": p.created_by, "created_at": p.created_at.isoformat()}
+
+
+@router.get("/prompts")
+def list_prompts(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    out = []
+    for key, d in prompts.DEFAULTS.items():
+        versions = list(db.scalars(select(PromptVersion).where(PromptVersion.key == key)
+                                   .order_by(PromptVersion.version.desc())))
+        out.append({"key": key, "description": d["description"], "placeholders": d["placeholders"],
+                    "versions": [pv_out(v) for v in versions]})
+    return out
+
+
+class PromptIn(BaseModel):
+    system: str = Field(min_length=10)
+    template: str = Field(min_length=10)
+    notes: str = ""
+    activate: bool = True
+
+
+@router.post("/prompts/{key}/versions")
+def new_prompt_version(key: str, body: PromptIn, db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    try:
+        pv = prompts.create_version(db, key, body.system, body.template, body.notes, user.username, body.activate)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    return pv_out(pv)
+
+
+@router.post("/prompts/{key}/activate/{version}")
+def activate_prompt(key: str, version: int, db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    prompts.get_version(db, key, version)
+    prompts.set_active(db, key, version, user.username)
+    return {"ok": True}
+
+
+class DryRunIn(BaseModel):
+    system: str
+    template: str
+    idea_ids: list[int] = Field(min_length=1, max_length=5)
+
+
+@router.post("/prompts/score_phase1/dry-run")
+def dry_run(body: DryRunIn, db: Session = Depends(get_db), _: User = Depends(require_reviewer)):
+    try:
+        return phase1.dry_run(db, body.idea_ids, body.system, body.template)
+    except LLMError as e:
+        raise HTTPException(502, str(e)) from e
+
+
+class CriterionIn(BaseModel):
+    key: str = Field(pattern=r"^[a-z][a-z0-9_]{1,40}$")
+    name: str
+    description: str = ""
+    weight: float = Field(ge=0, le=100)
+    active: bool = True
+
+
+@router.get("/rubric/{phase}")
+def get_rubric(phase: int, db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    rows = db.scalars(select(Criterion).where(Criterion.phase == phase).order_by(Criterion.order))
+    return [{"id": c.id, "key": c.key, "name": c.name, "description": c.description, "weight": c.weight,
+             "active": c.active} for c in rows]
+
+
+@router.put("/rubric/{phase}")
+def put_rubric(phase: int, body: list[CriterionIn], db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    if phase not in (1, 2):
+        raise HTTPException(400, "phase must be 1 or 2")
+    if not any(c.active and c.weight > 0 for c in body):
+        raise HTTPException(400, "At least one active criterion with weight > 0 is required")
+    if len({c.key for c in body}) != len(body):
+        raise HTTPException(400, "Criterion keys must be unique")
+    existing = {c.key: c for c in db.scalars(select(Criterion).where(Criterion.phase == phase))}
+    for i, c in enumerate(body):
+        row = existing.pop(c.key, None) or Criterion(phase=phase, key=c.key)
+        row.name, row.description, row.weight, row.active, row.order = c.name, c.description, c.weight, c.active, i
+        db.add(row)
+    for leftover in existing.values():
+        leftover.active = False
+    db.add(AuditEvent(actor_name=user.username, action="rubric.update", target=f"phase{phase}",
+                      details={"criteria": [c.model_dump() for c in body]}))
+    db.commit()
+    return get_rubric(phase, db, user)
+
+
+# ---------------- settings ----------------
+@router.get("/settings")
+def get_app_settings(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    return {"values": settings_store.all_settings(db), "providers": list(PROVIDERS),
+            "docling": docling_available(), "backends": extract.BACKENDS}
+
+
+@router.put("/settings")
+def put_app_settings(body: dict, db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    if "llm_provider" in body and body["llm_provider"] not in PROVIDERS:
+        raise HTTPException(400, f"llm_provider must be one of {PROVIDERS}")
+    if body.get("vision_provider") and body["vision_provider"] not in PROVIDERS:
+        raise HTTPException(400, f"vision_provider must be blank or one of {PROVIDERS}")
+    if "extractor_chain" in body:
+        chain = body["extractor_chain"]
+        if not isinstance(chain, list) or any(c not in extract.BACKENDS for c in chain) or not chain:
+            raise HTTPException(400, f"extractor_chain must be a non-empty list of {list(extract.BACKENDS)}")
+    if body.get("image_mode") not in (None, "vision", "off"):
+        raise HTTPException(400, "image_mode must be vision or off")
+    for k in ("mineru_command", "custom_command"):
+        if body.get(k) and ("{input}" not in body[k]):
+            raise HTTPException(400, f"{k} must contain {{input}}")
+    if "custom_http_auth" in body:
+        settings_store.set_secret(db, "custom_http_auth", body.pop("custom_http_auth") or "")
+    settings_store.set_many(db, body)
+    db.add(AuditEvent(actor_name=user.username, action="settings.update", details=body))
+    db.commit()
+    return settings_store.all_settings(db)
+
+
+@router.get("/extraction/status")
+def extraction_status(db: Session = Depends(get_db), _: User = Depends(require_admin)):
+    vp = settings_store.get("vision_provider", db) or settings_store.get("llm_provider", db)
+    return {"backends": extract.availability(),
+            "custom_http_auth_set": bool(settings_store.get_secret("custom_http_auth", db)),
+            "vision": {"provider": vp, "model": settings_store.get("vision_model", db) or "(provider default)",
+                       "mode": settings_store.get("image_mode", db)}}
+
+
+@router.post("/extraction/test")
+async def extraction_test(file: UploadFile = File(...), _: User = Depends(require_admin)):
+    """Run the configured chain on a sample file (no vision calls) to see what each backend produces."""
+    import asyncio
+    suffix = Path(file.filename or "x").suffix.lower()
+    with tempfile.TemporaryDirectory() as tmp:
+        p = Path(tmp) / f"sample{suffix}"
+        p.write_bytes(await file.read())
+        try:
+            res = await asyncio.to_thread(extract.run, p)
+        except extract.ExtractError as e:
+            return {"ok": False, "error": str(e)}
+    from ..services.extractors.base import normalize
+    imgs = []
+    for img in res.images[:60]:
+        n = normalize(img, min_px=int(settings_store.get("image_min_px") or 80))
+        imgs.append({"location": img.location, "source": img.source, "width": n.width, "height": n.height,
+                     "skip": n.skip_reason})
+    return {"ok": True, "extractor": res.extractor, "notes": res.notes, "chars": len(res.markdown),
+            "markdown": res.markdown[:20000], "images": imgs, "image_count": len(res.images)}
+
+
+@router.post("/settings/test-llm")
+def test_llm(_: User = Depends(require_admin)):
+    try:
+        p = build_provider()
+        res = p.complete_json("You are a health check.", "Return ok=true.",
+                              {"type": "object", "properties": {"ok": {"type": "boolean"}}, "required": ["ok"],
+                               "additionalProperties": False}, task="health", max_tokens=2000)
+        return {"ok": True, "provider": p.name, "model": res.model or p.model, "response": res.data}
+    except (LLMError, Exception) as e:  # noqa: BLE001 — show any failure to the admin
+        return {"ok": False, "error": str(e)}
+
+
+# ---------------- dashboard ----------------
+@router.get("/dashboard")
+def dashboard(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    ideas = list(db.scalars(select(Idea)))
+    status = Counter(i.status for i in ideas)
+    clusters = Counter((i.cluster_label or "Unclustered") for i in ideas)
+    scores = [i.ai_score for i in ideas if i.ai_score is not None]
+    bins = [0] * 10
+    for s in scores:
+        bins[min(int(s // 10), 9)] += 1
+    quota = int(settings_store.get("shortlist_quota", db) or 0)
+    ranked = sorted(scores, reverse=True)
+    cut = ranked[quota - 1] if quota and len(ranked) >= quota else None
+    min_reviews = int(settings_store.get("min_reviews", db) or 0)
+    stats = panel.panel_stats(db, 1)
+    users = {u.id: u for u in db.scalars(select(User))}
+    cal = panel.calibration(db, 1)
+    reviewer_progress = []
+    total_reviewable = sum(1 for i in ideas if i.status not in ("WITHDRAWN",))
+    for uid, u in users.items():
+        if u.role not in ("admin", "reviewer"):
+            continue
+        done = db.scalar(select(func.count()).select_from(Review).where(Review.user_id == uid, Review.phase == 1,
+                                                                        Review.submitted.is_(True))) or 0
+        reviewer_progress.append({"user": u.username, "name": u.full_name, "submitted": done,
+                                  "total": total_reviewable, **cal.get(uid, {})})
+    usage = db.execute(select(LLMUsage.provider, LLMUsage.model, func.count(), func.sum(LLMUsage.input_tokens),
+                              func.sum(LLMUsage.output_tokens), func.sum(case((LLMUsage.ok.is_(False), 1), else_=0)))
+                       .group_by(LLMUsage.provider, LLMUsage.model)).all()
+    gaps = [(i, stats[i.id]["panel_avg"] - i.ai_score) for i in ideas
+            if i.ai_score is not None and stats.get(i.id, {}).get("panel_avg") is not None]
+    return {
+        "total": len(ideas), "status": dict(status), "clusters": dict(clusters.most_common()),
+        "score_histogram": [{"bucket": f"{b * 10}-{b * 10 + 9}", "count": c} for b, c in enumerate(bins)],
+        "score_mean": round(statistics.fmean(scores), 1) if scores else None,
+        "shortlist_quota": quota, "cut_score": cut,
+        "shortlisted": status.get("SHORTLISTED", 0) + sum(status.get(s, 0) for s in
+                                                          ("AWAITING_FINAL", "FINAL_SUBMITTED", "AI_EVALUATED",
+                                                           "IN_FINAL_REVIEW", "WINNER", "FINALIST", "NOT_SELECTED")),
+        "min_reviews": min_reviews,
+        "under_reviewed": sum(1 for i in ideas if stats.get(i.id, {}).get("reviews_count", 0) < min_reviews
+                              and i.status not in ("REJECTED", "WITHDRAWN")),
+        "duplicates": sum(i.duplicate_flag for i in ideas),
+        "outliers": sum(bool(i.outlier_flag) for i in ideas),
+        "docs_failed": sum(1 for i in ideas for a in i.attachments if a.phase == 1 and
+                           (a.fetch_status == "failed" or a.extract_status == "failed")),
+        "pipeline_errors": sum(bool(i.pipeline_error) for i in ideas),
+        "reviewers": reviewer_progress,
+        "biggest_disagreements": [{"id": i.id, "title": i.title, "ai_score": i.ai_score,
+                                   "panel_avg": stats[i.id]["panel_avg"], "gap": round(g, 1)}
+                                  for i, g in sorted(gaps, key=lambda x: -abs(x[1]))[:8]],
+        "llm_usage": [{"provider": p, "model": m, "calls": n, "input_tokens": it or 0, "output_tokens": ot or 0,
+                       "failures": int(f or 0)} for p, m, n, it, ot, f in usage],
+    }
+
+
+# ---------------- export & audit ----------------
+@router.get("/export/ideas.xlsx")
+def export_xlsx(db: Session = Depends(get_db), user: User = Depends(require_reviewer)):
+    data = export.build_xlsx(db, user)
+    db.add(AuditEvent(actor_name=user.username, action="export.xlsx"))
+    db.commit()
+    return Response(data, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": 'attachment; filename="hackathon_review.xlsx"'})
+
+
+@router.get("/audit")
+def audit(limit: int = 300, db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    pid = dict(db.execute(select(Idea.id, Idea.project_id)).all())
+    ev = [{"at": t.created_at.isoformat(), "actor": t.actor_name, "action": "transition",
+           "target": pid.get(t.idea_id, str(t.idea_id)), "idea_id": t.idea_id,
+           "details": f"{t.from_state} → {t.to_state}" + (f": {t.reason}" if t.reason else "")}
+          for t in db.scalars(select(Transition).order_by(Transition.id.desc()).limit(limit))]
+    ev += [{"at": e.created_at.isoformat(), "actor": e.actor_name, "action": e.action, "target": e.target,
+            "idea_id": None, "details": e.details}
+           for e in db.scalars(select(AuditEvent).order_by(AuditEvent.id.desc()).limit(limit))]
+    return sorted(ev, key=lambda e: e["at"], reverse=True)[:limit]
+
+
+# ---------------- saved grid views ----------------
+class ViewIn(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    state: dict
+    shared: bool = False
+
+
+@router.get("/views")
+def list_views(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    rows = db.scalars(select(SavedView).where((SavedView.user_id == user.id) | SavedView.shared.is_(True)))
+    return [{"id": v.id, "name": v.name, "state": v.state, "shared": v.shared, "mine": v.user_id == user.id}
+            for v in rows]
+
+
+@router.post("/views")
+def save_view(body: ViewIn, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    v = SavedView(user_id=user.id, name=body.name, state=body.state, shared=body.shared)
+    db.add(v)
+    db.commit()
+    return {"id": v.id}
+
+
+@router.delete("/views/{view_id}")
+def delete_view(view_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    v = db.get(SavedView, view_id)
+    if v and (v.user_id == user.id or user.role == "admin"):
+        db.delete(v)
+        db.commit()
+    return {"ok": True}
+

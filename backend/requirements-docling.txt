@@ -1,0 +1,4 @@
+# Optional: Docling (layout, tables, OCR, picture extraction). ~1.5 GB with CPU-only torch.
+# Install CPU torch first to avoid the multi-GB CUDA build:
+#   pip install torch torchvision --index-url https://download.pytorch.org/whl/cpu
+docling>=2.50

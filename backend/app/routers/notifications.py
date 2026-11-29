@@ -1,0 +1,191 @@
+"""Admin email settings, templates and the notification outbox."""
+from __future__ import annotations
+
+import smtplib
+
+from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel, Field
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..auth import get_current_user, require_admin
+from ..db import get_db
+from ..deps import get_idea
+from ..models import AuditEvent, Idea, Notification, User
+from ..services import jobs, notify
+
+router = APIRouter(prefix="/api", tags=["email"])
+
+
+@router.get("/email/config")
+def get_config(db: Session = Depends(get_db), _: User = Depends(require_admin)):
+    return {"config": notify.public_config(db), "events": list(notify.ALL_EVENTS),
+            "placeholders": notify.PLACEHOLDERS}
+
+
+@router.put("/email/config")
+def put_config(body: dict, db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    try:
+        return notify.save_config(db, body, user.username)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+
+
+@router.get("/email/templates")
+def get_templates(db: Session = Depends(get_db), _: User = Depends(require_admin)):
+    return notify.get_templates(db)
+
+
+@router.put("/email/templates")
+def put_templates(body: dict[str, dict[str, str]], db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    return notify.save_templates(db, body, user.username)
+
+
+@router.post("/email/templates/{event}/reset")
+def reset_template(event: str, db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    if event not in notify.ALL_EVENTS:
+        raise HTTPException(404, "Unknown event")
+    return notify.save_templates(db, {event: notify.DEFAULT_TEMPLATES[event]}, user.username)
+
+
+class TestIn(BaseModel):
+    to: str
+
+
+@router.post("/email/test")
+def send_test(body: TestIn, db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    try:
+        notify.send_test(db, body.to)
+    except notify.SMTPConfigError as e:
+        raise HTTPException(400, str(e)) from e
+    except smtplib.SMTPAuthenticationError as e:
+        raise HTTPException(400, f"SMTP login failed: {e.smtp_error.decode(errors='replace') if isinstance(e.smtp_error, bytes) else e}") from e
+    except (smtplib.SMTPException, OSError) as e:
+        raise HTTPException(400, f"{type(e).__name__}: {e}") from e
+    db.add(AuditEvent(actor_name=user.username, action="email.test", details={"to": body.to}))
+    db.commit()
+    return {"ok": True}
+
+
+class PreviewIn(BaseModel):
+    idea_id: int
+    event: str
+    reason: str = ""
+
+
+@router.post("/email/preview")
+def preview(body: PreviewIn, db: Session = Depends(get_db), _: User = Depends(require_admin)):
+    if body.event not in notify.ALL_EVENTS:
+        raise HTTPException(400, "Unknown event")
+    idea = get_idea(db, body.idea_id)
+    return notify.build(db, idea, body.event, body.reason or idea.decision_reason or idea.verdict_reason)
+
+
+# ---------------- outbox ----------------
+def note_out(n: Notification, idea: Idea | None) -> dict:
+    return {"id": n.id, "idea_id": n.idea_id, "project_id": idea.project_id if idea else "",
+            "title": idea.title if idea else "", "submitter": idea.employee_name if idea else "",
+            "event": n.event, "to_email": n.to_email, "cc": n.cc, "subject": n.subject, "body": n.body,
+            "status": n.status, "error": n.error, "attempts": n.attempts, "created_by": n.created_by,
+            "sent_by": n.sent_by, "created_at": n.created_at.isoformat(),
+            "sent_at": n.sent_at.isoformat() if n.sent_at else None}
+
+
+@router.get("/notifications")
+def list_notifications(status: str | None = None, idea_id: int | None = None, db: Session = Depends(get_db),
+                       _: User = Depends(get_current_user)):
+    q = select(Notification, Idea).join(Idea, Idea.id == Notification.idea_id).order_by(Notification.id.desc())
+    if status:
+        q = q.where(Notification.status.in_(status.split(",")))
+    if idea_id:
+        q = q.where(Notification.idea_id == idea_id)
+    return [note_out(n, i) for n, i in db.execute(q.limit(1000)).all()]
+
+
+class NoteEdit(BaseModel):
+    to_email: str | None = None
+    cc: str | None = None
+    subject: str | None = Field(default=None, max_length=500)
+    body: str | None = None
+    save_address_to_idea: bool = False
+
+
+@router.patch("/notifications/{note_id}")
+def edit_notification(note_id: int, body: NoteEdit, db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    n = db.get(Notification, note_id)
+    if not n:
+        raise HTTPException(404, "Not found")
+    if n.status not in notify.UNSENT:
+        raise HTTPException(409, f"Cannot edit a {n.status} email")
+    if body.to_email is not None:
+        to = body.to_email.strip()
+        if to and not notify.EMAIL_RE.match(to):
+            raise HTTPException(400, "Invalid recipient address")
+        n.to_email = to
+        if body.save_address_to_idea and to:
+            db.get(Idea, n.idea_id).submitter_email = to
+    if body.cc is not None:
+        bad = [c for c in body.cc.split(",") if c.strip() and not notify.EMAIL_RE.match(c.strip())]
+        if bad:
+            raise HTTPException(400, f"Invalid CC address: {bad[0]}")
+        n.cc = body.cc
+    if body.subject is not None:
+        n.subject = body.subject
+    if body.body is not None:
+        n.body = body.body
+    n.status = "pending" if n.to_email else "needs_address"
+    n.error = ""
+    db.commit()
+    return note_out(n, db.get(Idea, n.idea_id))
+
+
+class IdsIn(BaseModel):
+    ids: list[int] = Field(min_length=1)
+
+
+@router.post("/notifications/send")
+def send(body: IdsIn, user: User = Depends(require_admin)):
+    job = jobs.submit("email_send", {"ids": body.ids}, user.username)
+    return {"job_id": job.id}
+
+
+@router.post("/notifications/cancel")
+def cancel(body: IdsIn, db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    n = 0
+    for note in db.scalars(select(Notification).where(Notification.id.in_(body.ids),
+                                                      Notification.status.in_(notify.UNSENT))):
+        note.status, note.error = "cancelled", f"Cancelled by {user.username}"
+        n += 1
+    db.commit()
+    return {"cancelled": n}
+
+
+class GenerateIn(BaseModel):
+    idea_ids: list[int] | None = None
+    phase: int | None = None  # 1 = shortlist/reject decisions, 2 = final verdicts, None = both
+
+
+@router.post("/notifications/generate")
+def generate(body: GenerateIn, db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    """Queue emails for ideas that already have a decision but no pending/sent email for it."""
+    q = select(Idea)
+    if body.idea_ids:
+        q = q.where(Idea.id.in_(body.idea_ids))
+    created, skipped = 0, 0
+    for idea in db.scalars(q):
+        targets = []
+        if body.phase in (None, 1) and idea.final_decision in notify.PHASE1_EVENTS:
+            targets.append((idea.final_decision, idea.decision_reason))
+        if body.phase in (None, 2) and idea.final_verdict in notify.PHASE2_EVENTS:
+            targets.append((idea.final_verdict, idea.verdict_reason))
+        for event, reason in targets:
+            exists = db.scalar(select(Notification.id).where(
+                Notification.idea_id == idea.id, Notification.event == event,
+                Notification.status.in_(["pending", "needs_address", "sending", "sent"])))
+            if exists:
+                skipped += 1
+                continue
+            if notify.queue(db, idea, event, reason, user.username, force=True):
+                created += 1
+    db.commit()
+    return {"created": created, "skipped": skipped}

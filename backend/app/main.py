@@ -1,0 +1,85 @@
+import logging
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from sqlalchemy import inspect, select, text
+
+from .auth import hash_password
+from .config import get_settings
+from .db import Base, SessionLocal, engine
+from .models import User
+from .routers import admin, auth, ideas, notifications
+from .services import jobs, notify, phase1, phase2, prompts  # noqa: F401 — modules register jobs
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+settings = get_settings()
+
+
+def auto_migrate() -> None:
+    """Add columns introduced after a database was created (additive changes only)."""
+    insp = inspect(engine)
+    existing_tables = set(insp.get_table_names())
+    with engine.begin() as conn:
+        for table in Base.metadata.sorted_tables:
+            if table.name not in existing_tables:
+                continue
+            have = {c["name"] for c in insp.get_columns(table.name)}
+            for col in table.columns:
+                if col.name in have:
+                    continue
+                ddl_type = col.type.compile(dialect=engine.dialect)
+                default = ""
+                if col.default is not None and getattr(col.default, "is_scalar", False):
+                    v = col.default.arg
+                    default = f" DEFAULT {int(v) if isinstance(v, bool) else repr(v) if isinstance(v, str) else v}"
+                conn.execute(text(f'ALTER TABLE {table.name} ADD COLUMN "{col.name}" {ddl_type}{default}'))
+                logging.getLogger(__name__).info("auto-migrate: added %s.%s", table.name, col.name)
+
+
+def init_db() -> None:
+    Base.metadata.create_all(engine)
+    auto_migrate()
+    with SessionLocal() as db:
+        prompts.seed(db)
+        if not db.scalar(select(User).where(User.role == "admin")):
+            db.add(User(username=settings.admin_username, full_name="Administrator", role="admin",
+                        password_hash=hash_password(settings.admin_password)))
+            db.commit()
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    init_db()
+    jobs.recover_on_startup()
+    yield
+
+
+app = FastAPI(title="AI Hackathon Review System", version="1.0", lifespan=lifespan)
+app.add_middleware(CORSMiddleware, allow_origins=[o.strip() for o in settings.cors_origins.split(",") if o.strip()],
+                   allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
+app.include_router(auth.router)
+app.include_router(ideas.router)
+app.include_router(admin.router)
+app.include_router(notifications.router)
+
+
+@app.get("/api/health")
+def health():
+    return {"ok": True}
+
+
+# Serve the built SPA (frontend/dist) when present: single-process deployment.
+_dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+if _dist.is_dir():
+    app.mount("/assets", StaticFiles(directory=_dist / "assets"), name="assets")
+
+    @app.get("/{path:path}", include_in_schema=False)
+    def spa(path: str):
+        f = _dist / path
+        if path and f.is_file() and _dist in f.resolve().parents:
+            return FileResponse(f)
+        return FileResponse(_dist / "index.html")

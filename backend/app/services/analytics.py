@@ -1,0 +1,179 @@
+"""Embeddings, clustering, similarity, ranking and outlier detection over all ideas."""
+from __future__ import annotations
+
+import hashlib
+import logging
+import statistics
+
+import numpy as np
+from sqlalchemy import select
+
+from .. import settings_store
+from ..db import SessionLocal
+from ..llm.base import LLMError
+from ..llm.factory import build_provider, get_llm
+from ..models import Idea
+from . import prompts
+
+log = logging.getLogger(__name__)
+
+
+def idea_text(idea: Idea) -> str:
+    parts = [idea.ai_title, idea.ai_summary, idea.problem_statement, idea.business_process, idea.impact,
+             idea.have_vs_build, " ".join(idea.ai_keywords or []), idea.keywords]
+    return "\n".join(p for p in parts if p)
+
+
+def _local_embeddings(texts: list[str]) -> np.ndarray:
+    from sklearn.decomposition import TruncatedSVD
+    from sklearn.feature_extraction.text import TfidfVectorizer
+    vec = TfidfVectorizer(stop_words="english", ngram_range=(1, 2), min_df=1, max_features=20000, sublinear_tf=True)
+    X = vec.fit_transform(texts)
+    n_comp = min(64, X.shape[0] - 1, X.shape[1] - 1)
+    if n_comp >= 2:
+        X = TruncatedSVD(n_components=n_comp, random_state=0).fit_transform(X)
+    else:
+        X = X.toarray()
+    return X
+
+
+def embed_all(ideas: list[Idea]) -> np.ndarray:
+    texts = [idea_text(i) or i.project_id for i in ideas]
+    provider_name = (settings_store.get("embedding_provider") or "local").lower()
+    if provider_name != "local":
+        try:
+            p = build_provider(provider_name)
+            todo = []
+            for i, t in zip(ideas, texts):
+                h = hashlib.sha256(f"{provider_name}|{t}".encode()).hexdigest()
+                if i.embedding_hash != h or not i.embedding:
+                    todo.append((i, t, h))
+            for k in range(0, len(todo), 64):
+                batch = todo[k:k + 64]
+                vecs = p.embed([t for _, t, _ in batch])
+                for (i, _, h), v in zip(batch, vecs):
+                    i.embedding, i.embedding_hash = v, h
+            return np.array([i.embedding for i in ideas], dtype=float)
+        except (LLMError, NotImplementedError) as e:
+            log.warning("embedding provider %s failed (%s); using local TF-IDF", provider_name, e)
+    return _local_embeddings(texts)
+
+
+def _normalize(X: np.ndarray) -> np.ndarray:
+    norms = np.linalg.norm(X, axis=1, keepdims=True)
+    norms[norms == 0] = 1
+    return X / norms
+
+
+def cluster(X: np.ndarray) -> np.ndarray:
+    n = X.shape[0]
+    if n < 4:
+        return np.zeros(n, dtype=int)
+    from sklearn.cluster import KMeans
+    from sklearn.metrics import silhouette_score
+    best, best_labels = -1.0, np.zeros(n, dtype=int)
+    for k in range(2, min(12, n // 2) + 1):
+        labels = KMeans(n_clusters=k, n_init=10, random_state=0).fit_predict(X)
+        if len(set(labels)) < 2:
+            continue
+        s = silhouette_score(X, labels, metric="cosine")
+        if s > best:
+            best, best_labels = s, labels
+    return best_labels
+
+
+def name_clusters(ideas: list[Idea], labels: np.ndarray) -> dict[int, str]:
+    groups: dict[int, list[Idea]] = {}
+    for i, lab in zip(ideas, labels):
+        groups.setdefault(int(lab), []).append(i)
+    blocks, ctx = [], {}
+    for cid, members in sorted(groups.items()):
+        lines = [f"- {m.title} | {', '.join((m.ai_keywords or [])[:6])}" for m in members[:15]]
+        blocks.append(f"### Cluster {cid} ({len(members)} ideas)\n" + "\n".join(lines))
+        ctx[cid] = " ".join(idea_text(m) for m in members[:15])
+    with SessionLocal() as db:
+        pv = prompts.active(db, "cluster_names")
+    try:
+        data = get_llm().json(pv.system, prompts.render(pv.template, clusters="\n\n".join(blocks)),
+                              prompts.CLUSTER_SCHEMA, task="cluster_names", fast=True, ctx={"clusters": ctx})
+        names = {int(c["cluster_id"]): c["label"] for c in data.get("clusters", []) if "cluster_id" in c}
+    except LLMError as e:
+        log.warning("cluster naming failed: %s", e)
+        names = {}
+    return {cid: names.get(cid) or f"Cluster {cid + 1}" for cid in groups}
+
+
+def run() -> dict:
+    """Recompute embeddings, clusters, similarity, ranks and outliers for all active ideas."""
+    dup_threshold = float(settings_store.get("duplicate_threshold") or 0.85)
+    top_pct = float(settings_store.get("tier_top_pct") or 20)
+    bottom_pct = float(settings_store.get("tier_bottom_pct") or 20)
+    with SessionLocal() as db:
+        ideas = list(db.scalars(select(Idea).where(Idea.status != "WITHDRAWN").order_by(Idea.id)))
+        n = len(ideas)
+        if n == 0:
+            return {"ideas": 0}
+        X = _normalize(embed_all(ideas))
+        labels = cluster(X)
+        names = name_clusters(ideas, labels)
+        sizes = {int(c): int((labels == c).sum()) for c in set(labels.tolist())}
+        S = X @ X.T
+        np.fill_diagonal(S, -1)
+        for idx, idea in enumerate(ideas):
+            cid = int(labels[idx])
+            idea.cluster_id, idea.cluster_label, idea.cluster_size = cid, names[cid], sizes[cid]
+            order = np.argsort(-S[idx])[:5] if n > 1 else []
+            idea.similar = [{"id": ideas[j].id, "project_id": ideas[j].project_id, "title": ideas[j].title,
+                             "similarity": round(float(S[idx, j]), 3)} for j in order]
+            if n > 1:
+                j = int(order[0])
+                idea.nearest_idea_id, idea.max_similarity = ideas[j].id, round(float(S[idx, j]), 3)
+            else:
+                idea.nearest_idea_id, idea.max_similarity = None, None
+        # Duplicates: absolute threshold (calibrated for semantic embeddings) OR, for any embedding type,
+        # a mutual-nearest pair whose similarity is a clear outlier among all nearest-neighbour similarities.
+        nn = S.max(axis=1) if n > 1 else np.zeros(n)
+        nn_mean, nn_sd = (float(nn.mean()), float(nn.std())) if n > 2 else (1.0, 0.0)
+        for idx, idea in enumerate(ideas):
+            if n < 2:
+                idea.duplicate_flag = False
+                continue
+            j = int(np.argmax(S[idx]))
+            mutual = int(np.argmax(S[j])) == idx
+            outlier = nn_sd > 0 and nn[idx] >= nn_mean + 2 * nn_sd and nn[idx] >= 0.3
+            idea.duplicate_flag = bool(nn[idx] >= dup_threshold or (mutual and outlier))
+
+        scored = [i for i in ideas if i.ai_score is not None]
+        vals = [i.ai_score for i in scored]
+        mean = statistics.fmean(vals) if vals else 0
+        sd = statistics.pstdev(vals) if len(vals) > 1 else 0
+        scored.sort(key=lambda i: (-i.ai_score, i.id))
+        m = len(scored)
+        for r, idea in enumerate(scored, 1):
+            idea.prev_rank = idea.rank_overall
+            idea.rank_overall = r
+            idea.percentile = round(100.0 * (m - r) / (m - 1), 1) if m > 1 else 100.0
+            idea.tier = "Top" if idea.percentile >= 100 - top_pct else "Bottom" if idea.percentile <= bottom_pct else "Middle"
+            idea.z_score = round((idea.ai_score - mean) / sd, 2) if sd else 0.0
+            crit = [v.get("score") for v in (idea.ai_scores or {}).values() if isinstance(v, dict)
+                    and isinstance(v.get("score"), (int, float))]
+            flags = []
+            if idea.z_score >= 1.75:
+                flags.append("high")
+            elif idea.z_score <= -1.75:
+                flags.append("low")
+            if len(crit) > 2 and statistics.pstdev(crit) >= 2.5:
+                flags.append("inconsistent")
+            idea.outlier_flag = ",".join(flags)
+        for i in ideas:
+            if i.ai_score is None:
+                i.rank_overall = i.percentile = i.z_score = None
+                i.tier, i.outlier_flag = "", ""
+        by_cluster: dict[int, list[Idea]] = {}
+        for i in scored:
+            by_cluster.setdefault(i.cluster_id, []).append(i)
+        for members in by_cluster.values():
+            for r, i in enumerate(members, 1):  # already sorted by score
+                i.rank_in_cluster = r
+        db.commit()
+        return {"ideas": n, "scored": m, "clusters": len(sizes), "duplicates": sum(i.duplicate_flag for i in ideas)}

@@ -1,0 +1,265 @@
+import type { ColDef, ColGroupDef, GridApi, GridReadyEvent, ICellRendererParams, RowClassParams } from "ag-grid-community";
+import { themeQuartz } from "ag-grid-community";
+import { AgGridReact } from "ag-grid-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { api } from "../api";
+import { canReview, isAdmin, useAuth } from "../auth";
+import { ErrorNote, JobProgress, Modal, RecBadge, ScoreBar, StatusBadge, TierBadge, useJob } from "../components/ui";
+import type { Criterion, IdeaRow } from "../types";
+
+const theme = themeQuartz.withParams({ fontSize: 13, headerFontSize: 12, rowHeight: 38, headerHeight: 36, accentColor: "#2952d9", borderColor: "#e2e8f0" });
+
+const QUICK: { key: string; label: string; test: (r: IdeaRow) => boolean }[] = [
+  { key: "all", label: "All", test: () => true },
+  { key: "top", label: "Top tier", test: (r) => r.tier === "Top" },
+  { key: "bottom", label: "Bottom tier", test: (r) => r.tier === "Bottom" },
+  { key: "outliers", label: "Outliers", test: (r) => !!r.outlier_flag },
+  { key: "dupes", label: "Possible duplicates", test: (r) => r.duplicate_flag },
+  { key: "flags", label: "Red flags", test: (r) => r.red_flags_count > 0 },
+  { key: "unreviewed", label: "Not reviewed by me", test: (r) => !r.my_submitted && !r.conflicted },
+  { key: "disagree", label: "AI vs panel gap ≥15", test: (r) => r.ai_human_gap != null && Math.abs(r.ai_human_gap) >= 15 },
+  { key: "docs", label: "Docs failed", test: (r) => r.docs_failed > 0 || !!r.pipeline_error },
+  { key: "undecided", label: "Undecided", test: (r) => !r.final_decision },
+];
+
+const DECISIONS = ["SHORTLISTED", "ON_HOLD", "REJECTED", "IN_REVIEW"];
+
+export default function Ideas() {
+  const { user } = useAuth();
+  const nav = useNavigate();
+  const [rows, setRows] = useState<IdeaRow[]>([]);
+  const [crits, setCrits] = useState<Criterion[]>([]);
+  const [quick, setQuick] = useState("all");
+  const [search, setSearch] = useState("");
+  const [gridApi, setGridApi] = useState<GridApi<IdeaRow> | null>(null);
+  const [selected, setSelected] = useState<IdeaRow[]>([]);
+  const [err, setErr] = useState<string | null>(null);
+  const [notice, setNotice] = useState("");
+  const [jobId, setJobId] = useState<number | null>(null);
+  const [bulk, setBulk] = useState<{ action: string; value: string; reason: string } | null>(null);
+  const [views, setViews] = useState<{ id: number; name: string; state: Record<string, unknown>; mine: boolean }[]>([]);
+
+  const load = useCallback(async () => {
+    try {
+      const [r, c] = await Promise.all([api.get<IdeaRow[]>("/api/ideas"), api.get<Criterion[]>("/api/rubric/1")]);
+      setRows(r);
+      setCrits(c.filter((x) => (x as unknown as { active: boolean }).active !== false));
+    } catch (e) { setErr((e as Error).message); }
+  }, []);
+  useEffect(() => { load(); api.get<typeof views>("/api/views").then(setViews).catch(() => {}); }, [load]);
+  const job = useJob(jobId, () => load());
+
+  const filtered = useMemo(() => rows.filter(QUICK.find((q) => q.key === quick)!.test), [rows, quick]);
+
+  const columnDefs = useMemo<(ColDef<IdeaRow> | ColGroupDef<IdeaRow>)[]>(() => [
+    {
+      headerName: "Idea", children: [
+        { field: "rank_overall", headerName: "#", width: 70, pinned: "left", sort: "asc" },
+        { field: "project_id", headerName: "ID", width: 110, pinned: "left" },
+        {
+          field: "title", headerName: "Title", width: 300, pinned: "left",
+          cellRenderer: (p: ICellRendererParams<IdeaRow>) => (
+            <span className="flex items-center gap-1.5">
+              {p.data?.conflicted && <span title="Conflict of interest: you cannot review this" className="chip bg-slate-200 text-slate-600">COI</span>}
+              {p.data?.duplicate_flag && <span title={`Similar to: ${p.data.nearest_title}`} className="chip bg-orange-100 text-orange-800">dup?</span>}
+              <span className="truncate font-medium text-brand-700">{p.value}</span>
+            </span>
+          ),
+        },
+        { field: "status", width: 140, cellRenderer: (p: ICellRendererParams<IdeaRow>) => <StatusBadge status={p.value} /> },
+        { field: "cluster_label", headerName: "Cluster", width: 180 },
+        { field: "ai_category", headerName: "AI Category", width: 160, hide: true },
+        { field: "tags", width: 140, valueFormatter: (p) => (p.value || []).join(", ") },
+      ],
+    },
+    {
+      headerName: "AI Assessment", children: [
+        { field: "ai_score", headerName: "AI Score", width: 140, filter: "agNumberColumnFilter", cellRenderer: (p: ICellRendererParams<IdeaRow>) => <ScoreBar value={p.value} width={60} /> },
+        { field: "tier", width: 90, cellRenderer: (p: ICellRendererParams<IdeaRow>) => <TierBadge tier={p.value} /> },
+        { field: "percentile", headerName: "Pctl", width: 80, filter: "agNumberColumnFilter" },
+        { field: "rank_change", headerName: "Δ Rank", width: 85, valueFormatter: (p) => (p.value ? (p.value > 0 ? `▲${p.value}` : `▼${-p.value}`) : "") },
+        { field: "rank_in_cluster", headerName: "Rank in cluster", width: 110 },
+        { field: "ai_recommendation", headerName: "AI Rec.", width: 120, cellRenderer: (p: ICellRendererParams<IdeaRow>) => <RecBadge rec={p.value} /> },
+        { field: "ai_confidence", headerName: "Conf.", width: 80, valueFormatter: (p) => (p.value != null ? `${Math.round(p.value * 100)}%` : "") },
+        { field: "z_score", headerName: "Z", width: 70 },
+        { field: "outlier_flag", headerName: "Outlier", width: 110 },
+        { field: "max_similarity", headerName: "Max sim.", width: 90, valueFormatter: (p) => (p.value != null ? p.value.toFixed(2) : "") },
+        { field: "nearest_title", headerName: "Most similar", width: 200, hide: true },
+        { field: "red_flags_count", headerName: "Flags", width: 75, tooltipField: "red_flags", cellClass: (p) => (p.value ? "text-rose-700 font-semibold" : "") },
+        { field: "docs_ok", headerName: "Docs", width: 80, valueGetter: (p) => `${p.data?.docs_ok}/${p.data?.doc_count}`, cellClass: (p) => (p.data?.docs_failed ? "text-rose-700" : "") },
+        ...crits.map<ColDef<IdeaRow>>((c) => ({ field: `score_${c.key}`, headerName: c.name, width: 110, filter: "agNumberColumnFilter", headerTooltip: c.description, hide: false })),
+      ],
+    },
+    {
+      headerName: "Panel", children: [
+        { field: "panel_avg", headerName: "Panel avg", width: 120, cellRenderer: (p: ICellRendererParams<IdeaRow>) => <ScoreBar value={p.value} width={50} /> },
+        { field: "reviews_count", headerName: "# Rev.", width: 80 },
+        { field: "panel_stdev", headerName: "Spread", width: 85 },
+        { field: "ai_human_gap", headerName: "Panel−AI", width: 95, cellClass: (p) => (p.value != null && Math.abs(p.value) >= 15 ? "text-orange-700 font-semibold" : "") },
+        { headerName: "Votes", width: 110, valueGetter: (p) => (p.data ? `✓${p.data.accept} ✗${p.data.reject} ⏸${p.data.hold}` : "") },
+        { field: "my_score", headerName: "My score", width: 95 },
+        { field: "my_recommendation", headerName: "My rec.", width: 100, cellRenderer: (p: ICellRendererParams<IdeaRow>) => <RecBadge rec={p.value} /> },
+        { field: "final_decision", headerName: "Decision", width: 120 },
+        { field: "email_status", headerName: "Email", width: 150, cellClass: (p) => (/needs address|failed/.test(p.value || "") ? "text-rose-700" : /sent/.test(p.value || "") ? "text-emerald-700" : "") },
+        { field: "decision_reason", headerName: "Decision reason", width: 200, hide: true },
+      ],
+    },
+    {
+      headerName: "Submission", children: [
+        { field: "employee_name", headerName: "Submitter", width: 150 },
+        { field: "submitter_email", headerName: "Email address", width: 200, hide: true },
+        { field: "team", width: 130 }, { field: "group", width: 130, hide: true }, { field: "team_name", headerName: "Team name", width: 140, hide: true },
+        { field: "team_members", headerName: "Members", width: 180, hide: true },
+        { field: "problem_statement", headerName: "Problem statement", width: 320, tooltipField: "problem_statement" },
+        { field: "impact", headerName: "Impact (submitted)", width: 280, hide: true, tooltipField: "impact" },
+        { field: "category", headerName: "Category (submitted)", width: 150, hide: true },
+        { field: "keywords", headerName: "Keywords (submitted)", width: 180, hide: true },
+        { field: "ai_keywords", headerName: "AI keywords", width: 220, hide: true },
+        { field: "entry_status", headerName: "Entry status", width: 120, hide: true },
+        { field: "ai_prompt_version", headerName: "Prompt", width: 140, hide: true },
+      ],
+    },
+  ], [crits]);
+
+  const defaultColDef = useMemo<ColDef>(() => ({ sortable: true, filter: true, resizable: true, floatingFilter: false }), []);
+
+  function onReady(e: GridReadyEvent<IdeaRow>) { setGridApi(e.api); }
+
+  async function runPipeline(kind: string, ids?: number[]) {
+    setErr(null);
+    try { const r = await api.post<{ job_id: number }>(`/api/pipeline/${kind}`, { idea_ids: ids ?? null }); setJobId(r.job_id); }
+    catch (e) { setErr((e as Error).message); }
+  }
+
+  async function applyBulk() {
+    if (!bulk) return;
+    try {
+      const r = await api.post<{ updated: number; errors: Record<string, string>; emails_queued?: number; emails_need_address?: number; auto_send_job?: number | null }>("/api/ideas/bulk", { ids: selected.map((s) => s.id), ...bulk });
+      const errs = Object.entries(r.errors);
+      setErr(errs.length ? `${r.updated} updated; ${errs.length} failed: ${errs.slice(0, 3).map(([k, v]) => `#${k} ${v}`).join("; ")}` : null);
+      if (r.emails_queued) setNotice(`${r.emails_queued} notification email(s) ${r.auto_send_job ? "being sent" : "queued in the Outbox"}${r.emails_need_address ? `; ${r.emails_need_address} need an address` : ""}.`);
+      setBulk(null); load();
+    } catch (e) { setErr((e as Error).message); }
+  }
+
+  async function saveView() {
+    if (!gridApi) return;
+    const name = window.prompt("Name this view");
+    if (!name) return;
+    await api.post("/api/views", { name, state: { grid: gridApi.getState(), quick } });
+    setViews(await api.get("/api/views"));
+  }
+  function applyView(id: string) {
+    const v = views.find((x) => String(x.id) === id);
+    if (!v || !gridApi) return;
+    const s = v.state as { grid?: { columnVisibility?: unknown; sort?: unknown; filter?: unknown }; quick?: string };
+    if (s.quick) setQuick(s.quick);
+    if (s.grid?.sort) gridApi.applyColumnState({ state: (s.grid.sort as { sortModel: { colId: string; sort: "asc" | "desc" }[] }).sortModel.map((m) => ({ colId: m.colId, sort: m.sort })), defaultState: { sort: null } });
+    if (s.grid?.filter) gridApi.setFilterModel((s.grid.filter as { filterModel: Record<string, unknown> }).filterModel ?? null);
+    const hidden = (s.grid?.columnVisibility as { hiddenColIds?: string[] } | undefined)?.hiddenColIds;
+    if (hidden) {
+      const all = gridApi.getColumns()?.map((c) => c.getColId()) ?? [];
+      gridApi.setColumnsVisible(all, true);
+      gridApi.setColumnsVisible(hidden, false);
+    }
+  }
+
+  const rowClass = (p: RowClassParams<IdeaRow>) => (p.data?.final_decision === "REJECTED" ? "opacity-60" : "");
+  const counts = useMemo(() => Object.fromEntries(QUICK.map((q) => [q.key, rows.filter(q.test).length])), [rows]);
+
+  return (
+    <div className="flex flex-col h-full p-5 gap-3">
+      <div className="flex items-end justify-between gap-3 flex-wrap">
+        <div>
+          <h1 className="text-xl font-semibold">Shortlisting</h1>
+          <p className="text-sm text-muted">{rows.length} ideas · sort, filter and open any idea to review. Columns are grouped; use the column menu to show hidden fields.</p>
+        </div>
+        <div className="flex gap-2 flex-wrap">
+          <input className="input w-56" placeholder="Search all columns…" value={search} onChange={(e) => setSearch(e.target.value)} />
+          {views.length > 0 && (
+            <select className="input w-40" defaultValue="" onChange={(e) => applyView(e.target.value)}>
+              <option value="" disabled>Saved views…</option>
+              {views.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}
+            </select>
+          )}
+          <button className="btn-ghost" onClick={saveView}>Save view</button>
+          <button className="btn-ghost" onClick={() => api.download("/api/export/ideas.xlsx", "hackathon_review.xlsx")}>Export XLSX</button>
+          {isAdmin(user) && <>
+            <button className="btn-ghost" onClick={() => runPipeline("rescore")} title="Re-score all ideas with the active prompt & rubric">Re-score all</button>
+            <button className="btn-primary" onClick={() => runPipeline("phase1")} title="Fetch, extract, wiki, score and cluster everything">Run AI pipeline</button>
+          </>}
+        </div>
+      </div>
+
+      {job && !["done"].includes(job.status) && <JobProgress job={job} />}
+      {job?.status === "done" && <div className="text-sm text-emerald-700">✓ {job.kind.replaceAll("_", " ")} finished: {JSON.stringify(job.result?.analytics ?? job.result)}</div>}
+      <ErrorNote error={err} />
+      {notice && <div className="text-sm text-brand-700">✉ {notice} {isAdmin(user) && <button className="underline" onClick={() => nav("/outbox")}>Open Outbox</button>}</div>}
+
+      <div className="flex gap-1.5 flex-wrap">
+        {QUICK.map((q) => (
+          <button key={q.key} onClick={() => setQuick(q.key)}
+            className={`chip border px-2.5 py-1 ${quick === q.key ? "bg-brand-600 text-white border-brand-600" : "bg-white border-line text-slate-700 hover:bg-slate-50"}`}>
+            {q.label} <span className="ml-1 opacity-70">{counts[q.key]}</span>
+          </button>
+        ))}
+      </div>
+
+      {selected.length > 0 && (
+        <div className="card px-3 py-2 flex items-center gap-2 text-sm flex-wrap">
+          <b>{selected.length} selected</b>
+          <button className="btn-ghost" onClick={() => nav(`/compare?ids=${selected.slice(0, 4).map((s) => s.id).join(",")}`)} disabled={selected.length < 2}>Compare</button>
+          {canReview(user) && <button className="btn-ghost" onClick={() => setBulk({ action: "tag", value: "", reason: "" })}>Tag</button>}
+          {isAdmin(user) && <>
+            <button className="btn-ghost" onClick={() => setBulk({ action: "transition", value: "SHORTLISTED", reason: "" })}>Set decision</button>
+            <button className="btn-ghost" onClick={() => runPipeline("phase1", selected.map((s) => s.id))}>Re-process selected</button>
+          </>}
+          <button className="btn-ghost" onClick={() => gridApi?.deselectAll()}>Clear</button>
+        </div>
+      )}
+
+      <div className="flex-1 min-h-[420px]">
+        <AgGridReact<IdeaRow>
+          theme={theme}
+          rowData={filtered}
+          columnDefs={columnDefs}
+          defaultColDef={defaultColDef}
+          quickFilterText={search}
+          rowSelection={{ mode: "multiRow", checkboxes: true, headerCheckbox: true, enableClickSelection: false }}
+          selectionColumnDef={{ pinned: "left", width: 44 }}
+          onSelectionChanged={(e) => setSelected(e.api.getSelectedRows())}
+          onRowDoubleClicked={(e) => e.data && nav(`/ideas/${e.data.id}`)}
+          onCellClicked={(e) => { if (e.colDef.field === "title" && e.data) nav(`/ideas/${e.data.id}`); }}
+          getRowClass={rowClass}
+          onGridReady={onReady}
+          tooltipShowDelay={300}
+          enableCellTextSelection
+          animateRows
+        />
+      </div>
+
+      <Modal open={!!bulk} onClose={() => setBulk(null)} title={bulk?.action === "tag" ? "Tag selected ideas" : "Set decision for selected ideas"}>
+        {bulk && (
+          <div className="space-y-3">
+            {bulk.action === "tag" ? (
+              <div><label className="label">Tag</label><input className="input" value={bulk.value} onChange={(e) => setBulk({ ...bulk, value: e.target.value })} placeholder="e.g. needs-demo, finance, merge-candidate" /></div>
+            ) : (
+              <>
+                <div><label className="label">Decision</label>
+                  <select className="input" value={bulk.value} onChange={(e) => setBulk({ ...bulk, value: e.target.value })}>
+                    {DECISIONS.map((d) => <option key={d}>{d}</option>)}
+                  </select></div>
+                <div><label className="label">Reason (recorded in the audit trail)</label><textarea className="input" rows={3} value={bulk.reason} onChange={(e) => setBulk({ ...bulk, reason: e.target.value })} /></div>
+              </>
+            )}
+            <div className="flex justify-end gap-2">
+              <button className="btn-ghost" onClick={() => setBulk(null)}>Cancel</button>
+              <button className="btn-primary" onClick={applyBulk} disabled={!bulk.value || (bulk.action === "transition" && bulk.value !== "IN_REVIEW" && !bulk.reason.trim())}>Apply to {selected.length}</button>
+            </div>
+          </div>
+        )}
+      </Modal>
+    </div>
+  );
+}

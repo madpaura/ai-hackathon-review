@@ -1,0 +1,21 @@
+services:
+  review:
+    build:
+      context: .
+      args:
+        WITH_DOCLING: "0"   # set to "1" for Docling extraction (layout, tables, OCR; larger image)
+    ports: ["8000:8000"]
+    env_file: .env
+    environment:
+      HRS_DATA_DIR: /data
+      HRS_DATABASE_URL: sqlite:////data/hackathon.db
+      HRS_ATTACHMENT_ROOTS: /attachments
+    volumes:
+      - review-data:/data
+      - ./samples/out:/attachments:ro   # mount your shared attachments folder here
+  # Optional: Docling as a separate service (set Admin > Extraction > docling-serve URL to http://docling-serve:5001)
+  # docling-serve:
+  #   image: quay.io/docling-project/docling-serve
+  #   ports: ["5001:5001"]
+volumes:
+  review-data:
