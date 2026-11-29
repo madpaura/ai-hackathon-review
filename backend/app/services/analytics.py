@@ -11,7 +11,7 @@ from sqlalchemy import select
 from .. import settings_store
 from ..db import SessionLocal
 from ..llm.base import LLMError
-from ..llm.factory import build_provider, get_llm
+from ..llm.factory import embedding_provider, get_llm
 from ..models import Idea
 from . import prompts
 
@@ -39,10 +39,13 @@ def _local_embeddings(texts: list[str]) -> np.ndarray:
 
 def embed_all(ideas: list[Idea]) -> np.ndarray:
     texts = [idea_text(i) or i.project_id for i in ideas]
-    provider_name = (settings_store.get("embedding_provider") or "local").lower()
-    if provider_name != "local":
+    try:
+        p, provider_name = embedding_provider()
+    except LLMError as e:
+        log.warning("embedding connection unusable (%s); using local TF-IDF", e)
+        p, provider_name = None, "local"
+    if p is not None:
         try:
-            p = build_provider(provider_name)
             todo = []
             for i, t in zip(ideas, texts):
                 h = hashlib.sha256(f"{provider_name}|{t}".encode()).hexdigest()

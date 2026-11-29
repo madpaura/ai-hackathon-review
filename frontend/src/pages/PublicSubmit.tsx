@@ -1,0 +1,186 @@
+import { useCallback, useEffect, useState } from "react";
+import { useParams } from "react-router-dom";
+import { Markdown } from "../components/ui";
+
+interface Art { id: number; filename: string; size_bytes: number; uploaded_at: string }
+interface View {
+  idea: { project_id: string; title: string; team: string; submitter_first_name: string; status: string };
+  can_upload: boolean; reason: string; title: string; guidelines_md: string; links: { label: string; url: string }[];
+  contact_email: string; deadline: string; deadline_passed: boolean; allow_late: boolean;
+  required: Record<string, boolean>; max_mb: Record<string, number>;
+  artifacts_spec: Record<string, { label: string; ext: string[]; hint: string }>;
+  artifacts: Record<string, Art | null>; repo_url: string; video_url: string; notes: string; submitted_at: string | null;
+}
+
+const REASONS: Record<string, string> = {
+  portal_closed: "Final submissions are not open yet. You can read the guidelines now; uploads will be enabled when the panel opens the final round.",
+  link_inactive: "Your team's submission link hasn't been activated yet. You can read the guidelines now; uploads will be enabled when the panel activates your link.",
+  deadline_passed: "The submission deadline has passed. Uploads are closed.",
+  closed_decided: "Submissions are closed for this idea.",
+};
+const ORDER = ["source", "doc", "video"];
+
+const fmtSize = (n: number) => (n > 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1e3))} KB`);
+function fmtWhen(iso: string) {
+  const s = /[zZ]|[+-]\d\d:?\d\d$/.test(iso) ? iso : iso + "Z";  // naive timestamps are UTC
+  try { return new Date(s).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }); } catch { return iso; }
+}
+
+async function call<T>(method: string, url: string, body?: unknown): Promise<T> {
+  const res = await fetch(url, { method, headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined });
+  const j = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(typeof j.detail === "string" ? j.detail : `Request failed (${res.status})`);
+  return j as T;
+}
+
+function uploadWithProgress(url: string, file: File, onProgress: (p: number) => void): Promise<View> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const fd = new FormData();
+    fd.append("file", file);
+    xhr.open("POST", url);
+    xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(Math.round((e.loaded / e.total) * 100)); };
+    xhr.onload = () => {
+      let j: { detail?: string } = {};
+      try { j = JSON.parse(xhr.responseText); } catch { /* not json */ }
+      if (xhr.status >= 200 && xhr.status < 300) resolve(j as unknown as View);
+      else reject(new Error(typeof j.detail === "string" ? j.detail : xhr.status === 413 ? "File is too large" : `Upload failed (${xhr.status})`));
+    };
+    xhr.onerror = () => reject(new Error("Network error during upload. Check your connection and try again."));
+    xhr.send(fd);
+  });
+}
+
+export default function PublicSubmit() {
+  const { token = "" } = useParams();
+  const base = `/api/public/submission/${encodeURIComponent(token)}`;
+  const [v, setV] = useState<View | null>(null);
+  const [notFound, setNotFound] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [msg, setMsg] = useState("");
+  const [details, setDetails] = useState({ repo_url: "", video_url: "", notes: "" });
+  const [busy, setBusy] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      const r = await call<View>("GET", base);
+      setV(r); setDetails({ repo_url: r.repo_url, video_url: r.video_url, notes: r.notes });
+    } catch (e) { setNotFound((e as Error).message); }
+  }, [base]);
+  useEffect(() => { load(); document.title = "Final submission"; }, [load]);
+
+  if (notFound) return <Shell><div className="card p-8 text-center"><h1 className="text-lg font-semibold">Link not valid</h1><p className="text-sm text-muted mt-2">{notFound}</p></div></Shell>;
+  if (!v) return <Shell><p className="text-muted p-6">Loading…</p></Shell>;
+
+  const required = ORDER.filter((k) => v.required[k]);
+  const done = required.filter((k) => v.artifacts[k] || (k === "source" && v.repo_url) || (k === "video" && v.video_url));
+  const ready = done.length === required.length;
+
+  async function saveDetails() {
+    setErr(null); setMsg("");
+    try { setV(await call<View>("POST", `${base}/details`, details)); setMsg("Saved."); } catch (e) { setErr((e as Error).message); }
+  }
+  async function submit() {
+    setBusy(true); setErr(null); setMsg("");
+    try {
+      await call<View>("POST", `${base}/details`, details);
+      const r = await call<View>("POST", `${base}/submit`);
+      setV(r); setMsg("Your final submission has been received. You can still replace files until the deadline.");
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
+  }
+
+  return (
+    <Shell>
+      <div className="card p-6">
+        <div className="text-xs text-muted font-mono">{v.idea.project_id}{v.idea.team ? ` · ${v.idea.team}` : ""}</div>
+        <h1 className="text-xl font-semibold mt-1">{v.title}</h1>
+        <p className="text-sm text-slate-600 mt-1">Hi {v.idea.submitter_first_name || "there"}! This page is for <b>{v.idea.title}</b>. No login is needed. Keep this link private: anyone with it can upload for your team.</p>
+        <div className="flex flex-wrap gap-3 mt-4 text-sm">
+          {v.deadline && <span className={`chip px-3 py-1 ${v.deadline_passed ? "bg-rose-100 text-rose-800" : "bg-brand-50 text-brand-700"}`}>Deadline: {fmtWhen(v.deadline)}{v.deadline_passed && v.allow_late ? " (late submissions accepted)" : ""}</span>}
+          {v.submitted_at ? <span className="chip px-3 py-1 bg-emerald-100 text-emerald-800">✓ Submitted {fmtWhen(v.submitted_at)}</span>
+            : <span className="chip px-3 py-1 bg-slate-100 text-slate-700">{done.length}/{required.length} required items ready</span>}
+        </div>
+        {!v.can_upload && <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">{REASONS[v.reason] || "Uploads are closed."}</div>}
+        {msg && <div className="mt-4 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800">{msg}</div>}
+      </div>
+
+      <div className="card p-6">
+        <Markdown>{v.guidelines_md}</Markdown>
+        {v.links.length > 0 && <div className="mt-4"><div className="label">Useful links</div>
+          <ul className="space-y-1 text-sm">{v.links.map((l) => <li key={l.url}><a className="text-brand-700 underline" href={l.url} target="_blank" rel="noreferrer noopener">{l.label}</a></li>)}</ul></div>}
+        {v.contact_email && <p className="text-sm text-muted mt-4">Questions? <a className="underline" href={`mailto:${v.contact_email}`}>{v.contact_email}</a></p>}
+      </div>
+
+      <div className="grid md:grid-cols-3 gap-4">
+        {ORDER.map((k) => <UploadCard key={k} kind={k} v={v} base={base} disabled={!v.can_upload} onDone={(r) => { setV(r); setErr(null); }} onError={setErr} />)}
+      </div>
+
+      <div className="card p-6 space-y-3">
+        <div className="font-semibold">Optional details</div>
+        <div className="grid md:grid-cols-2 gap-3">
+          <div><label className="label">Repository link</label><input className="input" disabled={!v.can_upload} value={details.repo_url} onChange={(e) => setDetails({ ...details, repo_url: e.target.value })} placeholder="https://github.com/org/repo (in addition to, or instead of, the zip)" /></div>
+          <div><label className="label">Video link (if over the size limit)</label><input className="input" disabled={!v.can_upload} value={details.video_url} onChange={(e) => setDetails({ ...details, video_url: e.target.value })} placeholder="https://…" /></div>
+        </div>
+        <div><label className="label">Notes for the panel</label><textarea className="input" rows={3} disabled={!v.can_upload} value={details.notes} onChange={(e) => setDetails({ ...details, notes: e.target.value })} placeholder="How to run it, test accounts, what to look at first…" /></div>
+        <div className="flex justify-end"><button className="btn-ghost" disabled={!v.can_upload} onClick={saveDetails}>Save details</button></div>
+      </div>
+
+      {err && <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800">{err}</div>}
+      <div className="card p-6 flex flex-wrap items-center justify-between gap-3">
+        <div className="text-sm">{ready ? "All required items are ready." : `Still needed: ${required.filter((k) => !done.includes(k)).map((k) => v.artifacts_spec[k].label).join(", ")}`}
+          {v.submitted_at && <div className="text-xs text-muted">Already submitted. Submitting again records your latest files.</div>}</div>
+        <button className="btn-primary !px-5 !py-2" disabled={!v.can_upload || !ready || busy} onClick={submit}>{busy ? "Submitting…" : v.submitted_at ? "Re-submit" : "Submit final entry"}</button>
+      </div>
+    </Shell>
+  );
+}
+
+function UploadCard({ kind, v, base, disabled, onDone, onError }: { kind: string; v: View; base: string; disabled: boolean; onDone: (v: View) => void; onError: (e: string) => void }) {
+  const spec = v.artifacts_spec[kind];
+  const cur = v.artifacts[kind];
+  const [pct, setPct] = useState<number | null>(null);
+  const [drag, setDrag] = useState(false);
+  async function send(file: File) {
+    const ext = file.name.toLowerCase().endsWith(".tar.gz") ? ".tar.gz" : "." + (file.name.split(".").pop() || "").toLowerCase();
+    if (!spec.ext.includes(ext)) { onError(`${spec.label}: allowed types are ${spec.ext.join(", ")}`); return; }
+    if (file.size > v.max_mb[kind] * 1024 * 1024) { onError(`${spec.label} is ${(file.size / 1e6).toFixed(1)} MB; the limit is ${v.max_mb[kind]} MB`); return; }
+    setPct(0);
+    try { onDone(await uploadWithProgress(`${base}/upload/${kind}`, file, setPct)); } catch (e) { onError((e as Error).message); } finally { setPct(null); }
+  }
+  async function remove() {
+    try { onDone(await call<View>("DELETE", `${base}/files/${kind}`)); } catch (e) { onError((e as Error).message); }
+  }
+  return (
+    <div className={`card p-4 flex flex-col ${drag ? "ring-2 ring-brand-500" : ""}`}
+      onDragOver={(e) => { e.preventDefault(); if (!disabled) setDrag(true); }} onDragLeave={() => setDrag(false)}
+      onDrop={(e) => { e.preventDefault(); setDrag(false); if (!disabled && e.dataTransfer.files[0]) send(e.dataTransfer.files[0]); }}>
+      <div className="flex items-center justify-between"><div className="font-semibold">{spec.label}</div>
+        {v.required[kind] ? <span className="chip bg-slate-100 text-slate-700">required</span> : <span className="chip bg-slate-50 text-muted">optional</span>}</div>
+      <p className="text-xs text-muted mt-1">{spec.hint}</p>
+      <p className="text-xs text-muted">{spec.ext.join(" · ")} · max {v.max_mb[kind]} MB</p>
+      <div className="flex-1 mt-3">
+        {cur ? <div className="rounded-lg bg-emerald-50 border border-emerald-200 p-2 text-sm"><div className="font-medium truncate" title={cur.filename}>✓ {cur.filename}</div>
+          <div className="text-xs text-muted">{fmtSize(cur.size_bytes)} · {fmtWhen(cur.uploaded_at)}</div></div>
+          : <div className="rounded-lg border-2 border-dashed border-line p-3 text-center text-xs text-muted">{disabled ? "Uploads closed" : "Drop a file here"}</div>}
+      </div>
+      {pct !== null && <div className="mt-2"><div className="h-2 rounded-full bg-slate-100 overflow-hidden"><div className="h-full bg-brand-500 transition-all" style={{ width: `${pct}%` }} /></div><div className="text-xs text-muted mt-0.5">Uploading… {pct}%</div></div>}
+      <div className="flex gap-2 mt-3">
+        <label className={`btn-ghost flex-1 justify-center ${disabled || pct !== null ? "opacity-50 pointer-events-none" : "cursor-pointer"}`}>
+          {cur ? "Replace" : "Choose file"}
+          <input type="file" className="hidden" accept={spec.ext.join(",")} disabled={disabled || pct !== null} onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) send(f); }} />
+        </label>
+        {cur && !disabled && <button className="btn-ghost" title="Remove" onClick={remove}>🗑</button>}
+      </div>
+    </div>
+  );
+}
+
+function Shell({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="min-h-full">
+      <header className="border-b border-line bg-white"><div className="max-w-4xl mx-auto px-4 py-3 font-semibold">AI Hackathon · Final submission</div></header>
+      <main className="max-w-4xl mx-auto p-4 space-y-4">{children}</main>
+    </div>
+  );
+}

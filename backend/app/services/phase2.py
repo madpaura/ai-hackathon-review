@@ -75,7 +75,9 @@ def analyse_code(db, idea: Idea) -> tuple[dict, str]:
     srcs = [a for a in idea.attachments if a.phase == 2 and a.kind == "code"]
     if not srcs:
         return {"error": "No source code submitted"}, "_No source code submitted._"
-    a = srcs[-1]
+    # prefer an uploaded archive (portal or admin upload) over a repository link
+    uploaded = [x for x in srcs if x.stored_path and x.fetch_status == "ok"]
+    a = uploaded[-1] if uploaded else srcs[-1]
     dest = get_settings().data_dir / "repos" / str(idea.id)
     try:
         root = code_analysis.acquire(a.source, a.stored_path if a.fetch_status == "ok" else "", dest)

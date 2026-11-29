@@ -44,7 +44,7 @@ def can_transition(src: str, dst: str) -> bool:
 
 
 def transition(db: Session, idea: Idea, to_state: str, actor: User | None = None,
-               reason: str = "", force: bool = False) -> bool:
+               reason: str = "", force: bool = False, actor_name: str | None = None) -> bool:
     """Move idea to `to_state`. Returns False if already there. Raises 409 if illegal."""
     if to_state not in STATES:
         raise HTTPException(400, f"Unknown state {to_state}")
@@ -56,7 +56,7 @@ def transition(db: Session, idea: Idea, to_state: str, actor: User | None = None
     idea.status = to_state
     db.add(Transition(idea_id=idea.id, from_state=src, to_state=to_state,
                       actor_id=actor.id if actor else None,
-                      actor_name=actor.username if actor else "system", reason=reason))
+                      actor_name=actor_name or (actor.username if actor else "system"), reason=reason))
     return True
 
 

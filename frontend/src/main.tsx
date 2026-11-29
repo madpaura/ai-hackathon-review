@@ -17,6 +17,7 @@ import ImportPage from "./pages/Import";
 import Login from "./pages/Login";
 import Outbox from "./pages/Outbox";
 import PromptStudio from "./pages/PromptStudio";
+import PublicSubmit from "./pages/PublicSubmit";
 
 ModuleRegistry.registerModules([AllCommunityModule]);
 
@@ -32,6 +33,7 @@ createRoot(document.getElementById("root")!).render(
       <BrowserRouter>
         <Routes>
           <Route path="/login" element={<Login />} />
+          <Route path="/submit/:token" element={<PublicSubmit />} />
           <Route element={<Protected><Layout /></Protected>}>
             <Route index element={<Dashboard />} />
             <Route path="ideas" element={<Ideas />} />

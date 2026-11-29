@@ -29,7 +29,9 @@ log = logging.getLogger(__name__)
 
 PHASE1_EVENTS = ("SHORTLISTED", "REJECTED", "ON_HOLD")
 PHASE2_EVENTS = ("WINNER", "FINALIST", "NOT_SELECTED")
-ALL_EVENTS = PHASE1_EVENTS + PHASE2_EVENTS
+INVITE_EVENTS = ("FINAL_INVITE",)  # manual: "here is your submission link"
+ALL_EVENTS = PHASE1_EVENTS + INVITE_EVENTS + PHASE2_EVENTS
+LINK_EVENTS = ("SHORTLISTED", "FINAL_INVITE")
 UNSENT = ("pending", "needs_address", "failed")
 EMAIL_RE = re.compile(r"^[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+$")
 
@@ -57,12 +59,30 @@ DEFAULT_TEMPLATES: dict[str, dict[str, str]] = {
 
 Great news: your idea "{{title}}" ({{project_id}}) has been shortlisted for the final round of the {{hackathon_name}}.
 
-{{feedback}}Next steps: for the final evaluation, please prepare
-  - a short demo video,
-  - your presentation (PPT/PDF), and
-  - the source code (repository link or zip).
+{{feedback}}== Final round ==
+
+{{final_round_guide}}
+
+Submit your final artifacts (source code, presentation and demo video) here. No login is needed:
+{{submission_link}}
+(This link is personal to your team. It becomes active when the panel opens final submissions.)
 {{deadline_line}}
 Good luck. We look forward to seeing what you build!
+
+{{from_name}}""",
+    },
+    "FINAL_INVITE": {
+        "subject": "Your final submission link: \"{{title}}\" · {{hackathon_name}}",
+        "body": """Hi {{first_name}},
+
+The final round of the {{hackathon_name}} is open for "{{title}}" ({{project_id}}).
+
+Upload your source code (zip/tar), presentation (PPT/DOC/MD/HTML/PDF) and demo video (MP4, max 100 MB) here. No login is needed:
+{{submission_link}}
+{{deadline_line}}
+{{final_round_guide}}
+
+Keep this link private: anyone with it can upload on behalf of your team.
 
 {{from_name}}""",
     },
@@ -120,7 +140,8 @@ The panel has completed the final evaluation, and your entry was not among the s
     },
 }
 PLACEHOLDERS = ["first_name", "name", "title", "project_id", "decision", "feedback", "reason", "team",
-                "hackathon_name", "deadline_line", "final_deadline", "app_url", "from_name"]
+                "hackathon_name", "deadline_line", "final_deadline", "app_url", "from_name",
+                "submission_link", "final_round_guide"]
 
 
 # ---------------- config storage ----------------
@@ -256,7 +277,19 @@ def team_member_emails(idea: Idea, cfg: dict) -> list[str]:
     return out
 
 
-def context(idea: Idea, event: str, reason: str, cfg: dict) -> dict[str, str]:
+def _fmt_deadline(iso: str) -> str:
+    from .final_round import parse_deadline
+    try:
+        d = parse_deadline(iso)
+    except ValueError:
+        return iso
+    if not d:
+        return ""
+    off = d.strftime("%z")
+    return d.strftime("%d %b %Y, %H:%M") + (f" (UTC{off[:3]}:{off[3:]})" if off else "")
+
+
+def context(idea: Idea, event: str, reason: str, cfg: dict, db: Session | None = None) -> dict[str, str]:
     first, _ = _split_name(idea.employee_name)
     include = cfg.get("include_reason") and reason.strip()
     return {
@@ -268,13 +301,23 @@ def context(idea: Idea, event: str, reason: str, cfg: dict) -> dict[str, str]:
         "final_deadline": cfg.get("final_deadline") or "",
         "deadline_line": f"Please submit by {cfg['final_deadline']}.\n" if cfg.get("final_deadline") else "",
         "app_url": cfg.get("app_url") or "", "from_name": cfg.get("from_name") or "The review panel",
-    }
+        "submission_link": "", "final_round_guide": "",
+    } | (_final_round_ctx(db, idea, event, cfg) if db is not None and event in LINK_EVENTS else {})
+
+
+def _final_round_ctx(db: Session, idea: Idea, event: str, cfg: dict) -> dict[str, str]:
+    from . import final_round as fr
+    fcfg = fr.get_config(db)
+    _, token = fr.ensure_link(db, idea)
+    deadline = _fmt_deadline(fcfg.get("deadline", "")) or cfg.get("final_deadline") or ""
+    return {"submission_link": fr.url_for(fcfg, token, cfg), "final_round_guide": fr.guide_text(fcfg),
+            "final_deadline": deadline, "deadline_line": f"Deadline: {deadline}\n" if deadline else ""}
 
 
 def build(db: Session, idea: Idea, event: str, reason: str) -> dict:
     cfg = get_config(db)
     tpl = get_templates(db)[event]
-    ctx = context(idea, event, reason, cfg)
+    ctx = context(idea, event, reason, cfg, db)
     cc = [c.strip() for c in (cfg.get("cc") or "").split(",") if c.strip()]
     if cfg.get("cc_team_members"):
         cc += team_member_emails(idea, cfg)
@@ -286,6 +329,8 @@ def build(db: Session, idea: Idea, event: str, reason: str) -> dict:
 
 # ---------------- outbox ----------------
 def _group(event: str) -> tuple[str, ...]:
+    if event in INVITE_EVENTS:
+        return INVITE_EVENTS
     return PHASE1_EVENTS if event in PHASE1_EVENTS else PHASE2_EVENTS
 
 

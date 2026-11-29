@@ -10,6 +10,8 @@ from .models import AppSetting
 RUNTIME_KEYS: dict[str, Any] = {
     "llm_provider": None, "llm_model": None, "llm_model_fast": None, "llm_effort": None,
     "embedding_provider": None, "embedding_model": None,
+    # connection ids (Admin > AI models); None = not set
+    "llm_connection_id": None, "vision_connection_id": None, "embedding_connection_id": None,
     "blind_mode": False,            # hide submitter identity from reviewers
     "shortlist_quota": 20,          # target number of shortlisted ideas
     "min_reviews": 2,               # coverage target per idea

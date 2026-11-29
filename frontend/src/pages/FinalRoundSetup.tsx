@@ -1,0 +1,101 @@
+import { useCallback, useEffect, useState } from "react";
+import { api } from "../api";
+import { ErrorNote, Markdown, fmtDate } from "../components/ui";
+
+interface Cfg {
+  portal_open: boolean; deadline: string; allow_late: boolean; title: string; guidelines_md: string;
+  links: { label: string; url: string }[]; contact_email: string; portal_base_url: string;
+  required: Record<string, boolean>; max_mb: Record<string, number>;
+}
+interface Spec { label: string; ext: string[]; hint: string }
+
+/** ISO with offset -> value for <input type="datetime-local"> in the browser's timezone. */
+function toLocalInput(iso: string) {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return "";
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+/** datetime-local value -> ISO with the browser's UTC offset. */
+function fromLocalInput(v: string) {
+  if (!v) return "";
+  const d = new Date(v);
+  const off = -d.getTimezoneOffset();
+  const sign = off >= 0 ? "+" : "-";
+  const p = (n: number) => String(Math.floor(Math.abs(n))).padStart(2, "0");
+  return `${v}:00${sign}${p(off / 60)}:${p(off % 60)}`;
+}
+
+export default function FinalRoundSetup() {
+  const [cfg, setCfg] = useState<Cfg | null>(null);
+  const [specs, setSpecs] = useState<Record<string, Spec>>({});
+  const [preview, setPreview] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [msg, setMsg] = useState("");
+  const load = useCallback(() => api.get<{ config: Cfg; artifacts: Record<string, Spec> }>("/api/final-round/config").then((r) => { setCfg(r.config); setSpecs(r.artifacts); }), []);
+  useEffect(() => { load(); }, [load]);
+  if (!cfg) return null;
+  const set = (p: Partial<Cfg>) => setCfg({ ...cfg, ...p });
+  async function save(extra: Partial<Cfg> = {}) {
+    setErr(null); setMsg("");
+    try { setCfg(await api.put<Cfg>("/api/final-round/config", { ...cfg, ...extra })); setMsg("Saved."); return true; } catch (e) { setErr((e as Error).message); return false; }
+  }
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  return (
+    <div className="space-y-4">
+      <div className={`card p-4 flex flex-wrap items-center justify-between gap-3 ${cfg.portal_open ? "border-emerald-300" : ""}`}>
+        <div>
+          <div className="font-semibold">Submission portal is {cfg.portal_open ? <span className="text-emerald-700">OPEN</span> : <span className="text-slate-500">CLOSED</span>}</div>
+          <p className="text-xs text-muted">A team can upload only while the portal is open <b>and</b> its own link is activated (Final Round → Submissions){cfg.deadline ? ", until the deadline" : ""}. While closed, links show the guidelines but no uploads.</p>
+        </div>
+        <button className={cfg.portal_open ? "btn-danger" : "btn-success"} onClick={() => save({ portal_open: !cfg.portal_open })}>{cfg.portal_open ? "Close portal" : "Open portal"}</button>
+      </div>
+
+      <div className="card p-4 space-y-3">
+        <div className="font-semibold">Schedule & links</div>
+        <div className="grid md:grid-cols-3 gap-3">
+          <div><label className="label">Deadline ({tz})</label><input className="input" type="datetime-local" value={toLocalInput(cfg.deadline)} onChange={(e) => set({ deadline: fromLocalInput(e.target.value) })} />
+            {cfg.deadline && <p className="text-xs text-muted mt-0.5">{fmtDate(cfg.deadline)} · <button className="underline" onClick={() => set({ deadline: "" })}>clear</button></p>}</div>
+          <div className="pt-6"><label className="flex gap-2 text-sm"><input type="checkbox" checked={cfg.allow_late} onChange={(e) => set({ allow_late: e.target.checked })} /> Accept late submissions</label></div>
+          <div><label className="label">Contact email shown to teams</label><input className="input" value={cfg.contact_email} onChange={(e) => set({ contact_email: e.target.value })} placeholder="hackathon@yourcompany.com" /></div>
+        </div>
+        <div><label className="label">Portal base URL (used to build links in emails)</label>
+          <input className="input font-mono !text-xs" value={cfg.portal_base_url} onChange={(e) => set({ portal_base_url: e.target.value })} placeholder={window.location.origin} />
+          <p className="text-xs text-muted mt-0.5">The address teams reach this app at, e.g. https://hackathon-review.yourcompany.com. Links look like <code>{(cfg.portal_base_url || window.location.origin).replace(/\/$/, "")}/submit/&lt;private-token&gt;</code>.
+            {!cfg.portal_base_url && <> <button className="underline text-brand-700" onClick={() => set({ portal_base_url: window.location.origin })}>Use {window.location.origin}</button></>}</p></div>
+      </div>
+
+      <div className="card p-4 space-y-3">
+        <div className="flex justify-between items-center"><div className="font-semibold">Rules & guidelines</div>
+          <div className="flex gap-1"><button className={`tab ${!preview ? "tab-active" : ""}`} onClick={() => setPreview(false)}>Edit</button><button className={`tab ${preview ? "tab-active" : ""}`} onClick={() => setPreview(true)}>Preview</button></div></div>
+        <div><label className="label">Page title</label><input className="input" value={cfg.title} onChange={(e) => set({ title: e.target.value })} /></div>
+        {preview ? <div className="border border-line rounded-lg p-4"><Markdown>{cfg.guidelines_md}</Markdown></div>
+          : <textarea className="input font-mono !text-xs" rows={16} value={cfg.guidelines_md} onChange={(e) => set({ guidelines_md: e.target.value })} />}
+        <p className="text-xs text-muted">Markdown. Shown on the submission page and included (as plain text) in the shortlist and submission-link emails via {"{{final_round_guide}}"}.</p>
+        <div><div className="label">Useful links (rubric, templates, demo tips, office hours…)</div>
+          {cfg.links.map((l, i) => (
+            <div key={i} className="flex gap-2 mb-1.5">
+              <input className="input w-1/3" value={l.label} placeholder="Label" onChange={(e) => set({ links: cfg.links.map((x, j) => (j === i ? { ...x, label: e.target.value } : x)) })} />
+              <input className="input flex-1 font-mono !text-xs" value={l.url} placeholder="https://…" onChange={(e) => set({ links: cfg.links.map((x, j) => (j === i ? { ...x, url: e.target.value } : x)) })} />
+              <button className="btn-ghost" onClick={() => set({ links: cfg.links.filter((_, j) => j !== i) })}>✕</button>
+            </div>))}
+          <button className="btn-ghost" onClick={() => set({ links: [...cfg.links, { label: "", url: "" }] })}>+ Add link</button></div>
+      </div>
+
+      <div className="card p-4 space-y-3">
+        <div className="font-semibold">Artifacts</div>
+        <table className="w-full text-sm"><thead><tr className="text-left text-xs text-muted"><th className="py-1">Artifact</th><th>Accepted types</th><th>Required</th><th className="w-36">Max size (MB)</th></tr></thead>
+          <tbody>{Object.entries(specs).map(([k, s]) => (
+            <tr key={k} className="border-t border-line">
+              <td className="py-2 font-medium">{s.label}</td><td className="text-xs text-muted">{s.ext.join(" ")}</td>
+              <td><input type="checkbox" checked={!!cfg.required[k]} onChange={(e) => set({ required: { ...cfg.required, [k]: e.target.checked } })} /></td>
+              <td><input className="input" type="number" min={1} max={k === "video" ? 100 : 2000} value={cfg.max_mb[k]} onChange={(e) => set({ max_mb: { ...cfg.max_mb, [k]: Number(e.target.value) } })} /></td>
+            </tr>))}</tbody></table>
+        <p className="text-xs text-muted">File contents are checked against the type (not just the extension). Archives are never unpacked on upload. Demo videos are capped at 100 MB.</p>
+      </div>
+      <ErrorNote error={err} />{msg && <div className="text-sm text-emerald-700">{msg}</div>}
+      <div className="flex justify-end"><button className="btn-primary" onClick={() => save()}>Save final round setup</button></div>
+    </div>
+  );
+}

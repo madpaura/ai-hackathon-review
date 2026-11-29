@@ -1,19 +1,24 @@
 import { useCallback, useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
+import AIModels from "./AIModels";
+import FinalRoundSetup from "./FinalRoundSetup";
 import { api } from "../api";
 import { ErrorNote, JobProgress, Modal, fmtDate } from "../components/ui";
 import type { Job, User } from "../types";
 
-const ADMIN_TABS = ["settings", "extraction", "email", "users", "jobs"] as const;
+const ADMIN_TABS = ["ai models", "extraction", "final round", "settings", "email", "users", "jobs"] as const;
 type AdminTab = (typeof ADMIN_TABS)[number];
 
 export default function Admin() {
   const [sp, setSp] = useSearchParams();
-  const tab = (ADMIN_TABS as readonly string[]).includes(sp.get("tab") || "") ? (sp.get("tab") as AdminTab) : "settings";
+  const raw = (sp.get("tab") || "").replaceAll("-", " ");
+  const tab = (ADMIN_TABS as readonly string[]).includes(raw) ? (raw as AdminTab) : "ai models";
   return (
     <div className="p-5 space-y-4 max-w-[1200px]">
       <h1 className="text-xl font-semibold">Admin</h1>
-      <div className="border-b border-line flex gap-1">{ADMIN_TABS.map((t) => <button key={t} className={`tab capitalize ${tab === t ? "tab-active" : ""}`} onClick={() => setSp({ tab: t })}>{t}</button>)}</div>
+      <div className="border-b border-line flex gap-1">{ADMIN_TABS.map((t) => <button key={t} className={`tab capitalize ${tab === t ? "tab-active" : ""}`} onClick={() => setSp({ tab: t.replaceAll(" ", "-") })}>{t === "ai models" ? "AI models" : t}</button>)}</div>
+      {tab === "ai models" && <AIModels />}
+      {tab === "final round" && <FinalRoundSetup />}
       {tab === "settings" && <Settings />}{tab === "extraction" && <ExtractionSettings />}{tab === "email" && <EmailSettings />}{tab === "users" && <Users />}{tab === "jobs" && <Jobs />}
     </div>
   );
@@ -24,7 +29,6 @@ interface TestResult { ok: boolean; error?: string; extractor?: string; notes?: 
 
 function ExtractionSettings() {
   const [v, setV] = useState<SettingsValues>({});
-  const [providers, setProviders] = useState<string[]>([]);
   const [status, setStatus] = useState<{ backends: Record<string, BackendStatus>; custom_http_auth_set: boolean } | null>(null);
   const [token, setToken] = useState("");
   const [msg, setMsg] = useState("");
@@ -33,7 +37,7 @@ function ExtractionSettings() {
   const [testing, setTesting] = useState(false);
   const loadStatus = useCallback(() => { api.get<typeof status>("/api/extraction/status").then(setStatus); }, []);
   useEffect(() => {
-    api.get<{ values: SettingsValues; providers: string[] }>("/api/settings").then((r) => { setV(r.values); setProviders(r.providers); });
+    api.get<{ values: SettingsValues }>("/api/settings").then((r) => setV(r.values));
     loadStatus();
   }, [loadStatus]);
   if (!status || !v.extractor_chain) return null;
@@ -46,7 +50,7 @@ function ExtractionSettings() {
   async function save() {
     setErr(null); setMsg("");
     const keys = ["extractor_chain", "docling_ocr", "docling_serve_url", "mineru_command", "custom_command", "custom_extensions", "custom_http_url",
-      "extract_timeout", "render_scanned_pages", "image_mode", "vision_provider", "vision_model", "image_min_px", "image_max_per_doc"];
+      "extract_timeout", "render_scanned_pages", "image_mode", "image_min_px", "image_max_per_doc"];
     const body: Record<string, unknown> = Object.fromEntries(keys.map((k) => [k, v[k]]));
     if (token) body.custom_http_auth = token;
     try { setV(await api.put("/api/settings", body)); setToken(""); setMsg("Saved. New uploads use these settings; use Admin → Jobs → Force full re-process to re-extract existing documents."); loadStatus(); }
@@ -96,13 +100,10 @@ function ExtractionSettings() {
         <p className="text-xs text-muted">Diagrams, charts, screenshots, photos and scanned pages inside documents are sent to a vision model. It explains what each image shows and why it is there, reads its text and numbers, and judges whether it is evidence. The explanation is inserted where the image appears, so the wiki and the scorer use it. Icons, logos, blank and repeated images are skipped.</p>
         <div className="grid md:grid-cols-5 gap-3">
           <div><label className="label">Mode</label><select className="input" value={String(v.image_mode ?? "vision")} onChange={(e) => set("image_mode", e.target.value)}><option value="vision">Explain images</option><option value="off">Off (text only)</option></select></div>
-          <div><label className="label">Vision provider</label><select className="input" value={String(v.vision_provider ?? "")} onChange={(e) => set("vision_provider", e.target.value)}>
-            <option value="">Same as text ({String(v.llm_provider)})</option>{providers.map((p) => <option key={p}>{p}</option>)}</select></div>
-          {field("vision_model", "Vision model", "blank = provider default", "e.g. claude-opus-5-5, gpt-4.1, llava")}
+          <div className="md:col-span-2 text-xs text-muted pt-5">Which vision model (connection and model) is set in <a className="text-brand-700 underline" href="/admin?tab=ai-models">Admin → AI models</a>.</div>
           <div><label className="label">Min image size (px)</label><input className="input" type="number" value={Number(v.image_min_px ?? 80)} onChange={(e) => set("image_min_px", Number(e.target.value))} /></div>
           <div><label className="label">Max images per document</label><input className="input" type="number" value={Number(v.image_max_per_doc ?? 25)} onChange={(e) => set("image_max_per_doc", Number(e.target.value))} /></div>
         </div>
-        {(v.vision_provider || v.llm_provider) === "mock" && <p className="text-xs text-amber-700">The mock provider only produces placeholder descriptions. Choose a vision-capable provider (Anthropic, OpenAI, Azure, or Ollama with a vision model) for real image understanding.</p>}
         <p className="text-xs text-muted">The prompt used for images (<code>image_describe</code>) can be edited in Prompt Studio.</p>
       </div>
       <ErrorNote error={err} />{msg && <div className="text-sm text-emerald-700">{msg}</div>}
@@ -132,7 +133,7 @@ interface EmailCfg {
   password_set: boolean; from_email: string; from_name: string; reply_to: string; cc: string; cc_team_members: boolean;
   address_pattern: string; include_reason: boolean; hackathon_name: string; final_deadline: string; app_url: string; timeout: number;
 }
-const EVENT_LABEL: Record<string, string> = { SHORTLISTED: "Shortlisted", REJECTED: "Rejected", ON_HOLD: "On hold", WINNER: "Winner", FINALIST: "Finalist", NOT_SELECTED: "Not selected (final)" };
+const EVENT_LABEL: Record<string, string> = { FINAL_INVITE: "Submission link", SHORTLISTED: "Shortlisted", REJECTED: "Rejected", ON_HOLD: "On hold", WINNER: "Winner", FINALIST: "Finalist", NOT_SELECTED: "Not selected (final)" };
 
 function EmailSettings() {
   const [cfg, setCfg] = useState<EmailCfg | null>(null);
@@ -177,7 +178,7 @@ function EmailSettings() {
         <label className="flex gap-2 items-start text-sm"><input type="checkbox" className="mt-1" checked={cfg.auto_send} onChange={(e) => set("auto_send", e.target.checked)} />
           <span><b>Send immediately (skip review)</b><br /><span className="text-xs text-muted">Each decision is emailed as soon as it is recorded. Leave this off if the panel may still change decisions.</span></span></label>
         <div><label className="label">Send for these decisions</label>
-          <div className="flex flex-wrap gap-3 text-sm">{events.map((e) => (
+          <div className="flex flex-wrap gap-3 text-sm">{events.filter((e) => e !== "FINAL_INVITE").map((e) => (
             <label key={e} className="flex items-center gap-1.5"><input type="checkbox" checked={cfg.events.includes(e)} onChange={(x) => set("events", x.target.checked ? [...cfg.events, e] : cfg.events.filter((y) => y !== e))} />{EVENT_LABEL[e] || e}</label>))}</div></div>
         <label className="flex gap-2 items-start text-sm"><input type="checkbox" className="mt-1" checked={cfg.include_reason} onChange={(e) => set("include_reason", e.target.checked)} />
           <span><b>Include the panel's decision reason as feedback</b><br /><span className="text-xs text-muted">Fills {"{{feedback}}"} in templates. Off by default because reasons are often written for the panel only.</span></span></label>
@@ -243,35 +244,22 @@ function EmailSettings() {
 
 type SettingsValues = Record<string, string | number | boolean | null>;
 
+const REVIEW_KEYS = ["shortlist_quota", "min_reviews", "duplicate_threshold", "tier_top_pct", "tier_bottom_pct", "blind_mode", "coi_enforced", "normalize_reviewers"];
+
 function Settings() {
   const [v, setV] = useState<SettingsValues>({});
-  const [providers, setProviders] = useState<string[]>([]);
-  const [docling, setDocling] = useState(false);
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState<string | null>(null);
-  const [test, setTest] = useState<{ ok: boolean; provider?: string; model?: string; error?: string } | null>(null);
-  useEffect(() => { api.get<{ values: SettingsValues; providers: string[]; docling: boolean }>("/api/settings").then((r) => { setV(r.values); setProviders(r.providers); setDocling(r.docling); }); }, []);
+  useEffect(() => { api.get<{ values: SettingsValues }>("/api/settings").then((r) => setV(r.values)); }, []);
   const set = (k: string, val: string | number | boolean) => setV({ ...v, [k]: val });
-  async function save() { setErr(null); try { setV(await api.put("/api/settings", v)); setMsg("Saved."); } catch (e) { setErr((e as Error).message); } }
-  const txt = (k: string, label: string, hint?: string) => <div><label className="label">{label}</label><input className="input" value={String(v[k] ?? "")} onChange={(e) => set(k, e.target.value)} />{hint && <p className="text-xs text-muted mt-0.5">{hint}</p>}</div>;
+  async function save() {
+    setErr(null);
+    try { setV(await api.put("/api/settings", Object.fromEntries(REVIEW_KEYS.map((k) => [k, v[k]])))); setMsg("Saved."); } catch (e) { setErr((e as Error).message); }
+  }
   const num = (k: string, label: string, step = 1) => <div><label className="label">{label}</label><input className="input" type="number" step={step} value={Number(v[k] ?? 0)} onChange={(e) => set(k, Number(e.target.value))} /></div>;
   const chk = (k: string, label: string, hint: string) => <label className="flex gap-2 items-start text-sm"><input type="checkbox" className="mt-1" checked={!!v[k]} onChange={(e) => set(k, e.target.checked)} /><span><b>{label}</b><br /><span className="text-muted text-xs">{hint}</span></span></label>;
   return (
     <div className="space-y-4">
-      <div className="card p-4 space-y-3">
-        <div className="font-semibold">AI provider</div>
-        <div className="grid md:grid-cols-4 gap-3">
-          <div><label className="label">Provider</label><select className="input" value={String(v.llm_provider ?? "mock")} onChange={(e) => set("llm_provider", e.target.value)}>{providers.map((p) => <option key={p}>{p}</option>)}</select></div>
-          {txt("llm_model", "Model (scoring / evaluation)", "Blank = provider default (anthropic: claude-opus-5-5). Azure: deployment name.")}
-          {txt("llm_model_fast", "Model for wikis & labels", "Blank = same as above. E.g. claude-haiku-5-5 to cut cost.")}
-          <div><label className="label">Effort (Claude)</label><select className="input" value={String(v.llm_effort ?? "medium")} onChange={(e) => set("llm_effort", e.target.value)}>{["low", "medium", "high", "xhigh", "max"].map((x) => <option key={x}>{x}</option>)}</select></div>
-          <div><label className="label">Embeddings</label><select className="input" value={String(v.embedding_provider ?? "local")} onChange={(e) => set("embedding_provider", e.target.value)}>{["local", "openai", "azure", "ollama"].map((x) => <option key={x}>{x}</option>)}</select></div>
-          {txt("embedding_model", "Embedding model", "Blank = provider default")}
-        </div>
-        <p className="text-xs text-muted">API keys come from server environment variables (ANTHROPIC_API_KEY, OPENAI_API_KEY, AZURE_OPENAI_API_KEY + HRS_AZURE_ENDPOINT, HRS_OLLAMA_BASE_URL). Docling extraction: {docling ? "installed" : "not installed (using lightweight extractors)"}.</p>
-        <div className="flex gap-2 items-center"><button className="btn-ghost" onClick={async () => { await save(); setTest(await api.post("/api/settings/test-llm")); }}>Save & test connection</button>
-          {test && (test.ok ? <span className="text-sm text-emerald-700">✓ {test.provider} · {test.model}</span> : <span className="text-sm text-rose-700">{test.error}</span>)}</div>
-      </div>
       <div className="card p-4 space-y-3">
         <div className="font-semibold">Review process</div>
         <div className="grid md:grid-cols-5 gap-3">

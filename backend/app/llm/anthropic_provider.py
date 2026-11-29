@@ -16,9 +16,16 @@ _FALLBACK_BETA = "server-side-fallback-2026-07-01"
 class AnthropicProvider(LLMProvider):
     name = "anthropic"
 
-    def __init__(self, model: str = "", fast_model: str = "", effort: str = "medium"):
+    def __init__(self, model: str = "", fast_model: str = "", effort: str = "medium", *,
+                 base_url: str = "", api_key: str = ""):
         super().__init__(model or "claude-opus-5-5", fast_model, effort)
-        self.client = anthropic.Anthropic(max_retries=4, timeout=600)
+        kw: dict = {"max_retries": 4, "timeout": 600}
+        if base_url:
+            kw["base_url"] = base_url  # e.g. a corporate gateway / LiteLLM's Anthropic-compatible route
+        if api_key:
+            kw["api_key"] = api_key    # otherwise the SDK resolves ANTHROPIC_API_KEY / `ant auth login`
+        self.client = anthropic.Anthropic(**kw)
+        self.base_url = base_url
 
     def _request(self, system: str, user: str | list, model: str, max_tokens: int,
                  schema: dict | None) -> LLMResult:

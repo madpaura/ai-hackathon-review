@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api";
 import { canReview, isAdmin, useAuth } from "../auth";
+import { ColumnChooser, ViewManager, type ColumnPreset } from "../components/GridViews";
 import { ErrorNote, JobProgress, Modal, RecBadge, ScoreBar, StatusBadge, TierBadge, useJob } from "../components/ui";
 import type { Criterion, IdeaRow } from "../types";
 
@@ -25,6 +26,26 @@ const QUICK: { key: string; label: string; test: (r: IdeaRow) => boolean }[] = [
 
 const DECISIONS = ["SHORTLISTED", "ON_HOLD", "REJECTED", "IN_REVIEW"];
 
+// Always visible so every row stays identifiable.
+const LOCKED = ["rank_overall", "project_id", "title"];
+const ESSENTIAL = ["status", "cluster_label", "ai_score", "tier", "ai_recommendation", "red_flags_count", "panel_avg",
+  "reviews_count", "my_score", "final_decision"];
+
+function presets(critKeys: string[]): ColumnPreset[] {
+  return [
+    { key: "essential", label: "Essential", hint: "Status, AI score, tier, recommendation, flags, panel and decision", cols: ESSENTIAL },
+    { key: "ai", label: "AI deep-dive", hint: "Every AI signal incl. per-criterion scores, outliers and similarity",
+      cols: ["status", "cluster_label", "ai_score", "tier", "percentile", "rank_change", "rank_in_cluster", "ai_recommendation", "ai_confidence",
+        "z_score", "outlier_flag", "max_similarity", "nearest_title", "red_flags_count", "docs_ok", ...critKeys.map((k) => `score_${k}`)] },
+    { key: "panel", label: "Panel & decisions", hint: "Reviews, disagreement, votes, decisions and emails",
+      cols: ["status", "ai_score", "tier", "panel_avg", "reviews_count", "panel_stdev", "ai_human_gap", "votes", "my_score",
+        "my_recommendation", "final_decision", "decision_reason", "email_status", "tags"] },
+    { key: "submission", label: "Submission", hint: "What the team submitted",
+      cols: ["status", "employee_name", "team", "team_name", "team_members", "problem_statement", "impact", "category", "keywords", "docs_ok"] },
+    { key: "all", label: "All columns", hint: "Show everything", cols: "all" },
+  ];
+}
+
 export default function Ideas() {
   const { user } = useAuth();
   const nav = useNavigate();
@@ -38,7 +59,6 @@ export default function Ideas() {
   const [notice, setNotice] = useState("");
   const [jobId, setJobId] = useState<number | null>(null);
   const [bulk, setBulk] = useState<{ action: string; value: string; reason: string } | null>(null);
-  const [views, setViews] = useState<{ id: number; name: string; state: Record<string, unknown>; mine: boolean }[]>([]);
 
   const load = useCallback(async () => {
     try {
@@ -47,7 +67,9 @@ export default function Ideas() {
       setCrits(c.filter((x) => (x as unknown as { active: boolean }).active !== false));
     } catch (e) { setErr((e as Error).message); }
   }, []);
-  useEffect(() => { load(); api.get<typeof views>("/api/views").then(setViews).catch(() => {}); }, [load]);
+  useEffect(() => { load(); }, [load]);
+  const critKeys = useMemo(() => crits.map((c) => c.key), [crits]);
+  const viewPresets = useMemo(() => presets(critKeys), [critKeys]);
   const job = useJob(jobId, () => load());
 
   const filtered = useMemo(() => rows.filter(QUICK.find((q) => q.key === quick)!.test), [rows, quick]);
@@ -97,7 +119,7 @@ export default function Ideas() {
         { field: "reviews_count", headerName: "# Rev.", width: 80 },
         { field: "panel_stdev", headerName: "Spread", width: 85 },
         { field: "ai_human_gap", headerName: "Panel−AI", width: 95, cellClass: (p) => (p.value != null && Math.abs(p.value) >= 15 ? "text-orange-700 font-semibold" : "") },
-        { headerName: "Votes", width: 110, valueGetter: (p) => (p.data ? `✓${p.data.accept} ✗${p.data.reject} ⏸${p.data.hold}` : "") },
+        { colId: "votes", headerName: "Votes", width: 110, valueGetter: (p) => (p.data ? `✓${p.data.accept} ✗${p.data.reject} ⏸${p.data.hold}` : "") },
         { field: "my_score", headerName: "My score", width: 95 },
         { field: "my_recommendation", headerName: "My rec.", width: 100, cellRenderer: (p: ICellRendererParams<IdeaRow>) => <RecBadge rec={p.value} /> },
         { field: "final_decision", headerName: "Decision", width: 120 },
@@ -143,28 +165,6 @@ export default function Ideas() {
     } catch (e) { setErr((e as Error).message); }
   }
 
-  async function saveView() {
-    if (!gridApi) return;
-    const name = window.prompt("Name this view");
-    if (!name) return;
-    await api.post("/api/views", { name, state: { grid: gridApi.getState(), quick } });
-    setViews(await api.get("/api/views"));
-  }
-  function applyView(id: string) {
-    const v = views.find((x) => String(x.id) === id);
-    if (!v || !gridApi) return;
-    const s = v.state as { grid?: { columnVisibility?: unknown; sort?: unknown; filter?: unknown }; quick?: string };
-    if (s.quick) setQuick(s.quick);
-    if (s.grid?.sort) gridApi.applyColumnState({ state: (s.grid.sort as { sortModel: { colId: string; sort: "asc" | "desc" }[] }).sortModel.map((m) => ({ colId: m.colId, sort: m.sort })), defaultState: { sort: null } });
-    if (s.grid?.filter) gridApi.setFilterModel((s.grid.filter as { filterModel: Record<string, unknown> }).filterModel ?? null);
-    const hidden = (s.grid?.columnVisibility as { hiddenColIds?: string[] } | undefined)?.hiddenColIds;
-    if (hidden) {
-      const all = gridApi.getColumns()?.map((c) => c.getColId()) ?? [];
-      gridApi.setColumnsVisible(all, true);
-      gridApi.setColumnsVisible(hidden, false);
-    }
-  }
-
   const rowClass = (p: RowClassParams<IdeaRow>) => (p.data?.final_decision === "REJECTED" ? "opacity-60" : "");
   const counts = useMemo(() => Object.fromEntries(QUICK.map((q) => [q.key, rows.filter(q.test).length])), [rows]);
 
@@ -173,17 +173,10 @@ export default function Ideas() {
       <div className="flex items-end justify-between gap-3 flex-wrap">
         <div>
           <h1 className="text-xl font-semibold">Shortlisting</h1>
-          <p className="text-sm text-muted">{rows.length} ideas · sort, filter and open any idea to review. Columns are grouped; use the column menu to show hidden fields.</p>
+          <p className="text-sm text-muted">{rows.length} ideas · sort, filter and open any idea to review. Pick columns with <b>Columns</b> and keep layouts as views.</p>
         </div>
         <div className="flex gap-2 flex-wrap">
           <input className="input w-56" placeholder="Search all columns…" value={search} onChange={(e) => setSearch(e.target.value)} />
-          {views.length > 0 && (
-            <select className="input w-40" defaultValue="" onChange={(e) => applyView(e.target.value)}>
-              <option value="" disabled>Saved views…</option>
-              {views.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}
-            </select>
-          )}
-          <button className="btn-ghost" onClick={saveView}>Save view</button>
           <button className="btn-ghost" onClick={() => api.download("/api/export/ideas.xlsx", "hackathon_review.xlsx")}>Export XLSX</button>
           {isAdmin(user) && <>
             <button className="btn-ghost" onClick={() => runPipeline("rescore")} title="Re-score all ideas with the active prompt & rubric">Re-score all</button>
@@ -197,6 +190,7 @@ export default function Ideas() {
       <ErrorNote error={err} />
       {notice && <div className="text-sm text-brand-700">✉ {notice} {isAdmin(user) && <button className="underline" onClick={() => nav("/outbox")}>Open Outbox</button>}</div>}
 
+      <div className="flex items-center justify-between gap-2 flex-wrap">
       <div className="flex gap-1.5 flex-wrap">
         {QUICK.map((q) => (
           <button key={q.key} onClick={() => setQuick(q.key)}
@@ -204,6 +198,13 @@ export default function Ideas() {
             {q.label} <span className="ml-1 opacity-70">{counts[q.key]}</span>
           </button>
         ))}
+      </div>
+        {user && crits.length > 0 && (
+          <div className="flex items-center gap-2">
+            <ViewManager gridApi={gridApi} page="ideas" userId={user.id} presets={viewPresets} defaultPreset="essential" locked={LOCKED} quick={quick} setQuick={setQuick} />
+            <ColumnChooser gridApi={gridApi} presets={viewPresets} locked={LOCKED} />
+          </div>
+        )}
       </div>
 
       {selected.length > 0 && (

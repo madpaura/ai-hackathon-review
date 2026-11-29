@@ -142,7 +142,7 @@ Order of build: M0 → M1 → M2 → M3 (backend complete for Phase 1) → M4 (U
 
 ## 8. Out of scope for v1 (possible later)
 
-SSO (Azure AD), reviewer email notifications, running submitted code / benchmarks in a sandbox, video frame analysis (vision), submitter-facing portal (Phase 2 submissions are entered by admins or via upload links in v1).
+SSO (Azure AD), reviewer email notifications, running submitted code / benchmarks in a sandbox, video frame analysis (vision), SSO for submitters.
 
 ## 9. Status (2026-11-29)
 
@@ -158,6 +158,7 @@ SSO (Azure AD), reviewer email notifications, running submitted code / benchmark
 | M7 Hardening & delivery | ✅ Tests, run.sh, Dockerfile/compose, README. Docker image not built in this session |
 
 Verified only on the offline `mock` provider. The Anthropic, OpenAI, Azure and Ollama providers are implemented but were not exercised against live APIs.
+**Added:** final-round submission portal (admin rules/links/deadline, per-idea private links with admin activation, no-login uploads of source/doc/video with validation).
 **Added:** pluggable extraction backends (builtin, Docling, docling-serve, MinerU, custom CLI, custom HTTP) with fallback chain; image understanding via vision models (filtering, dedupe, cache, inline figures, visual-evidence gallery).
 **Added:** email notifications to submitters for Phase 1 decisions and Phase 2 verdicts (SMTP config, templates, review-before-send outbox, auto-send option).
 Next candidates: SSO, email notifications to reviewers, submitter self-service upload portal, Alembic migrations for schema changes, Postgres in compose.

@@ -296,10 +296,13 @@ class SavedView(Base):
     __tablename__ = "saved_views"
     id: Mapped[int] = mapped_column(primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"))
+    owner: Mapped[User] = relationship()
     name: Mapped[str] = mapped_column(String(120))
+    page: Mapped[str] = mapped_column(String(40), default="ideas")  # which grid the view belongs to
     shared: Mapped[bool] = mapped_column(Boolean, default=False)
     state: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
 
 
 class LLMUsage(Base):
@@ -364,3 +367,35 @@ class ImageAsset(Base):
     prompt_version: Mapped[str] = mapped_column(String(40), default="")
     error: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class LLMConnection(Base):
+    """A named LLM endpoint: provider kind + base URL + (encrypted) key. Roles point at one."""
+    __tablename__ = "llm_connections"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(120), unique=True)
+    kind: Mapped[str] = mapped_column(String(30))  # anthropic | openai | openai_compatible | azure | ollama | mock
+    base_url: Mapped[str] = mapped_column(Text, default="")
+    api_key_enc: Mapped[str] = mapped_column(Text, default="")
+    api_version: Mapped[str] = mapped_column(String(40), default="")  # azure
+    json_mode: Mapped[str] = mapped_column(String(20), default="auto")  # auto | json_schema | json_object
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    notes: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
+
+
+class SubmissionLink(Base):
+    """Unguessable per-idea link for the no-login final submission portal."""
+    __tablename__ = "submission_links"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    idea_id: Mapped[int] = mapped_column(ForeignKey("ideas.id", ondelete="CASCADE"), unique=True, index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)  # sha256 of the token
+    token_enc: Mapped[str] = mapped_column(Text, default="")  # encrypted copy so admins can re-send / copy
+    active: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    activated_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_access_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    access_count: Mapped[int] = mapped_column(Integer, default=0)
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    notes: Mapped[str] = mapped_column(Text, default="")  # submitter's notes to the panel

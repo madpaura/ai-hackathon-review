@@ -20,7 +20,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
   if (body instanceof FormData || body instanceof URLSearchParams) payload = body;
   else if (body !== undefined) { headers["Content-Type"] = "application/json"; payload = JSON.stringify(body); }
   const res = await fetch(path, { method, headers, body: payload });
-  if (res.status === 401 && !path.endsWith("/auth/login")) {
+  if (res.status === 401 && !path.endsWith("/auth/login") && !window.location.pathname.startsWith("/submit/")) {
     setToken(null);
     window.location.href = "/login";
   }

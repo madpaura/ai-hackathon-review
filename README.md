@@ -22,19 +22,34 @@ Docker: `cp .env.example .env && docker compose up --build`. Mount your attachme
 
 Tests: `cd backend && ../.venv/bin/python -m pytest -q` (full end-to-end flow on the offline mock provider).
 
-## Choosing the LLM
+## Choosing the LLM: Admin → AI models
 
-Set `HRS_LLM_PROVIDER`, or switch at runtime in **Admin → Settings** and use *Save & test connection*.
+**Connections** are named endpoints: a type, a full base URL, and an optional API key (encrypted at rest, never shown again; vendor keys can also come from env vars).
 
-| Provider | Credentials | Notes |
+| Type | Base URL examples | Notes |
 |---|---|---|
-| `anthropic` | `ANTHROPIC_API_KEY` | Default model `claude-opus-5-5`, JSON-schema structured outputs, server-side refusal fallback. Set *Model for wikis* to `claude-haiku-5-5` to cut cost on bulk document summaries. |
-| `openai` | `OPENAI_API_KEY` (+ optional `HRS_OPENAI_BASE_URL`) | Strict JSON schema |
-| `azure` | `AZURE_OPENAI_API_KEY`, `HRS_AZURE_ENDPOINT` | Model = deployment name |
-| `ollama` | `HRS_OLLAMA_BASE_URL` | Any OpenAI-compatible local server |
-| `mock` | none | Deterministic heuristics for demos and tests. **Not real judgement.** |
+| OpenAI-compatible | LiteLLM `http://litellm:4000` · vLLM `http://gpu:8000/v1` · LM Studio `http://localhost:1234/v1` · OpenRouter `https://openrouter.ai/api/v1` | `/v1` is added if the URL has no path. LiteLLM `/model/info` supplies vision/embedding flags. |
+| Ollama | `http://localhost:11434`, `http://gpu-box:11434` | Capabilities from `/api/show`. `:cloud` models are flagged ☁ (data leaves your network). |
+| Anthropic | blank = api.anthropic.com, or a gateway URL | Model list and vision support from the Models API. |
+| OpenAI | blank = api.openai.com | |
+| Azure OpenAI | `https://<resource>.openai.azure.com` | Model = deployment name. |
+| Mock | | Offline heuristics for demos/tests. **Not real judgement.** |
 
-Embeddings for clustering and similarity: `local` (TF-IDF, offline, default) or `openai` / `azure` / `ollama`.
+*Test connection* checks reachability, the key, and how many models the endpoint reports.
+
+**Roles.** Each AI task picks a connection and a model **from the list that endpoint reports live** (or a typed name):
+
+| Role | Used for | Default |
+|---|---|---|
+| Scoring, evaluation & Ask-AI | Rubric scoring, Phase 2 evaluator, Q&A. Optional faster model for wikis and cluster labels | required |
+| Vision | Images and scanned pages in documents | same as scoring |
+| Embeddings | Clustering, similarity and duplicates | local TF-IDF (offline) |
+
+*Test scoring / vision / embeddings* makes one real call with the saved settings.
+
+**Structured output.** With *Auto*, strict JSON schema is tried first. If an endpoint or model rejects it, which is common behind proxies and on local models, the app falls back to JSON mode and remembers that for the model.
+
+Picking models: small local OCR models (e.g. `glm-ocr`) transcribe well but are weak at judging an image's intent. For vision prefer a general VLM (Claude, GPT-4.1, `qwen2.5vl`, `llama3.2-vision`). For scoring, use the strongest model you have.
 
 ## Attachments
 
@@ -112,6 +127,30 @@ Behaviour:
 - Sent emails cannot be edited or re-sent.
 - *Queue for existing decisions* backfills emails for ideas decided before email was set up.
 - Every send is recorded in the idea timeline and the audit log. The grid has an **Email** column with each idea's latest notification status.
+
+## Final round: submission portal (no login)
+
+1. **Admin → Final round** sets the rules and guidelines (markdown), useful links, deadline (with optional late acceptance), contact email, required artifacts, size limits, and the **portal base URL** (the public address used in emailed links).
+2. Shortlisting an idea creates a private link `https://<portal>/submit/<token>`. The **Shortlisted** email includes it plus the guidelines (`{{submission_link}}`, `{{final_round_guide}}`, `{{final_deadline}}`). For teams already emailed, **Final Round → Submissions & links → Email submission links** queues a separate "your submission link" email (template *Submission link* in Admin → Email).
+3. A link accepts uploads **only while the portal is open and that team's link is activated** (and before the deadline unless late submissions are allowed). Otherwise the page shows the guidelines and explains why uploads are closed. Activating a link moves the idea to *Awaiting final*.
+4. Teams upload:
+
+   | Artifact | Accepted formats | Default limit |
+   |---|---|---|
+   | Source | `.zip` / `.tar` / `.tar.gz` / `.tgz` | 200 MB |
+   | Document | `.ppt(x)` / `.doc(x)` / `.md` / `.html` / `.pdf` | 50 MB |
+   | Demo video | `.mp4` | ≤ 100 MB |
+
+   They can also add an optional repo or video link and notes for the panel, then **Submit final entry**, which moves the idea to *Final submitted* for the evaluator. Files can be replaced until the deadline.
+
+Security:
+
+- Tokens are 256-bit random. Only a SHA-256 hash is used for lookup; an encrypted copy lets admins copy or re-send. **Regenerate** invalidates a leaked link.
+- The public API exposes only that idea's title, project ID, team name and the submitter's first name.
+- Uploads are streamed with size caps checked before the body is read, verified by file signature (not just extension), refused when the disk is low, and never unpacked or executed on upload.
+- Every upload, submit, activation and link view is in the audit log.
+
+The admin **Submissions & links** tab shows per team: link state, visits, which artifacts are in, and submission time. It has bulk activate/deactivate, copy link and regenerate.
 
 ## Phase 2 evaluator
 

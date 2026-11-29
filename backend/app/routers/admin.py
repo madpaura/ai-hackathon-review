@@ -377,28 +377,69 @@ class ViewIn(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     state: dict
     shared: bool = False
+    page: str = Field(default="ideas", pattern=r"^[a-z0-9_-]{1,40}$")
+
+
+class ViewPatch(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    state: dict | None = None
+    shared: bool | None = None
+
+
+def view_out(v: SavedView, user: User) -> dict:
+    return {"id": v.id, "name": v.name, "page": v.page, "state": v.state, "shared": v.shared,
+            "mine": v.user_id == user.id, "owner": v.owner.username if v.owner else "",
+            "updated_at": (v.updated_at or v.created_at).isoformat()}
 
 
 @router.get("/views")
-def list_views(db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    rows = db.scalars(select(SavedView).where((SavedView.user_id == user.id) | SavedView.shared.is_(True)))
-    return [{"id": v.id, "name": v.name, "state": v.state, "shared": v.shared, "mine": v.user_id == user.id}
-            for v in rows]
+def list_views(page: str = "ideas", db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    rows = db.scalars(select(SavedView).where(SavedView.page == page,
+                                              (SavedView.user_id == user.id) | SavedView.shared.is_(True))
+                      .order_by(SavedView.name))
+    return [view_out(v, user) for v in rows]
 
 
 @router.post("/views")
 def save_view(body: ViewIn, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
-    v = SavedView(user_id=user.id, name=body.name, state=body.state, shared=body.shared)
+    if db.scalar(select(SavedView.id).where(SavedView.user_id == user.id, SavedView.page == body.page,
+                                            SavedView.name == body.name)):
+        raise HTTPException(409, f"You already have a view called '{body.name}'")
+    v = SavedView(user_id=user.id, name=body.name, state=body.state, shared=body.shared, page=body.page)
     db.add(v)
     db.commit()
-    return {"id": v.id}
+    db.refresh(v)
+    return view_out(v, user)
+
+
+@router.patch("/views/{view_id}")
+def update_view(view_id: int, body: ViewPatch, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
+    v = db.get(SavedView, view_id)
+    if not v:
+        raise HTTPException(404, "View not found")
+    if v.user_id != user.id and user.role != "admin":
+        raise HTTPException(403, "Only the owner (or an admin) can change this view")
+    if body.name is not None and body.name != v.name:
+        if db.scalar(select(SavedView.id).where(SavedView.user_id == v.user_id, SavedView.page == v.page,
+                                                SavedView.name == body.name)):
+            raise HTTPException(409, f"A view called '{body.name}' already exists")
+        v.name = body.name
+    if body.state is not None:
+        v.state = body.state
+    if body.shared is not None:
+        v.shared = body.shared
+    db.commit()
+    db.refresh(v)
+    return view_out(v, user)
 
 
 @router.delete("/views/{view_id}")
 def delete_view(view_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     v = db.get(SavedView, view_id)
-    if v and (v.user_id == user.id or user.role == "admin"):
-        db.delete(v)
-        db.commit()
+    if not v:
+        raise HTTPException(404, "View not found")
+    if v.user_id != user.id and user.role != "admin":
+        raise HTTPException(403, "Only the owner (or an admin) can delete this view")
+    db.delete(v)
+    db.commit()
     return {"ok": True}
-

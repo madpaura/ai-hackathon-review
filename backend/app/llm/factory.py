@@ -11,7 +11,7 @@ from ..models import LLMUsage
 from .base import LLMError, LLMProvider, LLMResult
 
 log = logging.getLogger(__name__)
-PROVIDERS = ("anthropic", "openai", "azure", "ollama", "mock")
+PROVIDERS = ("anthropic", "openai", "openai_compatible", "azure", "ollama", "mock")
 _sem: threading.BoundedSemaphore | None = None
 
 
@@ -22,30 +22,65 @@ def _semaphore() -> threading.BoundedSemaphore:
     return _sem
 
 
-def build_provider(name: str | None = None, model: str | None = None, fast_model: str | None = None) -> LLMProvider:
+def _legacy_provider(name: str, model: str = "", fast_model: str = "") -> LLMProvider:
+    """Kind-only construction from environment settings (used when no connection is configured)."""
+    from ..models import LLMConnection
+    from .connections import make_provider
     s = get_settings()
-    name = (name or settings_store.get("llm_provider") or "mock").lower()
-    model = model if model is not None else (settings_store.get("llm_model") or "")
-    fast_model = fast_model if fast_model is not None else (settings_store.get("llm_model_fast") or "")
+    url = {"openai": s.openai_base_url, "azure": s.azure_endpoint, "ollama": s.ollama_base_url}.get(name, "")
+    conn = LLMConnection(name=name, kind=name, base_url=url or "", api_version=s.azure_api_version, json_mode="auto")
+    return make_provider(conn, model, fast_model, settings_store.get("llm_effort") or "medium", api_key="")
+
+
+def _resolve(role: str) -> LLMProvider:
+    from .connections import KINDS, get_connection, make_provider
     effort = settings_store.get("llm_effort") or "medium"
-    emb_model = settings_store.get("embedding_model") or ""
-    if name == "anthropic":
-        from .anthropic_provider import AnthropicProvider
-        return AnthropicProvider(model, fast_model, effort)
-    if name == "openai":
-        from .openai_provider import OpenAIProvider
-        return OpenAIProvider(model, fast_model, effort, embedding_model=emb_model)
-    if name == "azure":
-        from .openai_provider import AzureOpenAIProvider
-        return AzureOpenAIProvider(model, fast_model, effort, endpoint=s.azure_endpoint,
-                                   api_version=s.azure_api_version, embedding_model=emb_model)
-    if name == "ollama":
-        from .openai_provider import OllamaProvider
-        return OllamaProvider(model, fast_model, effort, base_url=s.ollama_base_url, embedding_model=emb_model)
-    if name == "mock":
-        from .mock_provider import MockProvider
-        return MockProvider(model, fast_model, effort)
-    raise LLMError(f"Unknown LLM provider '{name}'. Choose one of {PROVIDERS}")
+    with SessionLocal() as db:
+        text_conn = get_connection(db, settings_store.get("llm_connection_id", db))
+        text_model = settings_store.get("llm_model", db) or ""
+        if role == "text":
+            conn, model, fast = text_conn, text_model, settings_store.get("llm_model_fast", db) or ""
+        elif role == "vision":
+            vconn = get_connection(db, settings_store.get("vision_connection_id", db))
+            vmodel = settings_store.get("vision_model", db) or ""
+            conn = vconn or text_conn
+            model = vmodel or (text_model if conn is text_conn else "")
+            fast = model
+        else:
+            raise LLMError(f"unknown role {role}")
+        if conn is None:  # nothing configured yet: fall back to env-based kind
+            return _legacy_provider((settings_store.get("llm_provider", db) or "mock").lower(), model, fast)
+        if not conn.enabled:
+            raise LLMError(f"Connection '{conn.name}' is disabled")
+        model = model or KINDS.get(conn.kind, {}).get("default_model", "")
+        p = make_provider(conn, model, fast, effort)
+        p.conn_name = conn.name
+        return p
+
+
+def build_provider(name: str | None = None, model: str | None = None, fast_model: str | None = None) -> LLMProvider:
+    """Text-role provider from the configured connection; `name` forces a provider kind (legacy/tests)."""
+    if name:
+        if name not in PROVIDERS:
+            raise LLMError(f"Unknown LLM provider '{name}'. Choose one of {PROVIDERS}")
+        return _legacy_provider(name, model or "", fast_model or "")
+    return _resolve("text")
+
+
+def embedding_provider() -> tuple[LLMProvider | None, str]:
+    """(provider, model) for embeddings, or (None, "local") for offline TF-IDF."""
+    from .connections import EMBEDDING_CAPABLE, get_connection, make_provider
+    with SessionLocal() as db:
+        conn = get_connection(db, settings_store.get("embedding_connection_id", db))
+        model = settings_store.get("embedding_model", db) or ""
+        if conn is None:
+            legacy = (settings_store.get("embedding_provider", db) or "local").lower()
+            if legacy == "local":
+                return None, "local"
+            return _legacy_provider(legacy, "x", "x"), legacy
+        if conn.kind not in EMBEDDING_CAPABLE:
+            raise LLMError(f"Connection '{conn.name}' ({conn.kind}) has no embeddings API")
+        return make_provider(conn, model or "x", "", api_key=None, embedding_model=model), f"{conn.name}:{model}"
 
 
 class LLM:
@@ -56,7 +91,7 @@ class LLM:
 
     @property
     def label(self) -> str:
-        return f"{self.p.name}:{self.p.model}"
+        return f"{getattr(self.p, 'conn_name', self.p.name)}:{self.p.model}"
 
     def _record(self, task: str, res: LLMResult | None, ok: bool) -> None:
         try:
@@ -114,9 +149,5 @@ def get_llm() -> LLM:
 
 
 def get_vision_llm() -> LLM:
-    """Vision may use a different provider/model than text (e.g. text on Ollama, images on Claude)."""
-    vp = (settings_store.get("vision_provider") or "").strip()
-    vm = (settings_store.get("vision_model") or "").strip()
-    if not vp:
-        return LLM(build_provider(None, vm or None, vm or None))
-    return LLM(build_provider(vp, vm, vm))
+    """Vision may use a different connection/model than text (e.g. text on LiteLLM, images on local Ollama)."""
+    return LLM(_resolve("vision"))

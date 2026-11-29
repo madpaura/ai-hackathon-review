@@ -9,10 +9,11 @@ from fastapi.staticfiles import StaticFiles
 from sqlalchemy import inspect, select, text
 
 from .auth import hash_password
+from .llm import connections
 from .config import get_settings
 from .db import Base, SessionLocal, engine
 from .models import User
-from .routers import admin, auth, ideas, notifications
+from .routers import admin, auth, final_round, ideas, llm, notifications
 from .services import jobs, notify, phase1, phase2, prompts  # noqa: F401 — modules register jobs
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -45,6 +46,7 @@ def init_db() -> None:
     auto_migrate()
     with SessionLocal() as db:
         prompts.seed(db)
+        connections.seed(db)
         if not db.scalar(select(User).where(User.role == "admin")):
             db.add(User(username=settings.admin_username, full_name="Administrator", role="admin",
                         password_hash=hash_password(settings.admin_password)))
@@ -65,6 +67,9 @@ app.include_router(auth.router)
 app.include_router(ideas.router)
 app.include_router(admin.router)
 app.include_router(notifications.router)
+app.include_router(llm.router)
+app.include_router(final_round.admin)
+app.include_router(final_round.public)
 
 
 @app.get("/api/health")
