@@ -10,6 +10,7 @@ os.environ["HRS_DATABASE_URL"] = f"sqlite:///{_tmp}/test.db"
 os.environ["HRS_ATTACHMENT_ROOTS"] = str(ROOT / "samples" / "out")
 os.environ["HRS_LLM_PROVIDER"] = "mock"
 os.environ["HRS_LLM_CONCURRENCY"] = "4"
+os.environ["HRS_ALLOW_IDEA_DELETE"] = "false"  # never inherit a developer's local .env; tests opt in explicitly
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import pytest  # noqa: E402

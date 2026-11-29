@@ -18,6 +18,14 @@ Sign in as `admin` / `admin123` (set `HRS_ADMIN_PASSWORD` in `.env` before first
 3. **Shortlisting**: sort and filter the grid, open ideas, review, then shortlist or reject.
 4. **Final Round**: add demo video, deck and repo per shortlisted idea, run the evaluator, review, give the verdict.
 
+**Iterating during development:** with `HRS_ALLOW_IDEA_DELETE=true` in `.env`, admins can permanently delete ideas so imports can be repeated:
+
+- selected ideas, from the Shortlisting grid
+- all ideas from one import, from the Import page history
+- everything, from the Import page danger zone
+
+Each deletion asks for a typed confirmation, takes a SQLite backup to `data/backups/` first, and is blocked while AI jobs run. Users, prompts, rubric, AI connections and settings are kept. The option is off by default; keep it off where real submissions live.
+
 Docker: `cp .env.example .env && docker compose up --build`. Mount your attachments folder at `/attachments`.
 
 ### Deploying behind nginx under a sub-path (e.g. `/hackathon/`)

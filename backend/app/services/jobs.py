@@ -8,7 +8,7 @@ from __future__ import annotations
 import logging
 import threading
 import traceback
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from typing import Callable
 
 from sqlalchemy import update
@@ -24,13 +24,18 @@ _lock = threading.Lock()
 
 
 class Cancelled(Exception):
-    pass
+    """Raised by a job function when a cancel request was honoured. `result` records partial progress."""
+
+    def __init__(self, result: dict | None = None):
+        super().__init__("cancelled")
+        self.result = result or {}
 
 
 class JobContext:
     def __init__(self, job_id: int, params: dict, actor: str):
         self.job_id, self.params, self.actor = job_id, params, actor
         self._lock = threading.Lock()
+        self._cancel = threading.Event()
 
     def _update(self, **fields) -> None:
         with SessionLocal() as db:
@@ -51,10 +56,55 @@ class JobContext:
     def message(self, message: str) -> None:
         self._update(message=message)
 
-    def check_cancelled(self) -> None:
+    def is_cancelled(self) -> bool:
+        """True once an admin asked to cancel (sticky; cheap after the first positive)."""
+        if self._cancel.is_set():
+            return True
         with SessionLocal() as db:
             if db.get(Job, self.job_id).status == "cancelling":
-                raise Cancelled()
+                self._cancel.set()
+        return self._cancel.is_set()
+
+    def check_cancelled(self) -> None:
+        if self.is_cancelled():
+            raise Cancelled()
+
+    def run_parallel(self, fn: Callable[[int], str | None], ids: list[int], workers: int, noun: str = "item") -> dict:
+        """Run fn(id) for each id on a thread pool, honouring cancel requests within ~1s.
+
+        Not-yet-started items are dropped on cancel; items already running finish (results stay
+        consistent). Returns {"done": n, "failed": {id: err}}; raises Cancelled with partial counts.
+        """
+        failed: dict[int, str] = {}
+        done = 0
+        pool = ThreadPoolExecutor(max_workers=max(1, workers), thread_name_prefix=f"job{self.job_id}")
+        futs = {pool.submit(fn, i): i for i in ids}
+        pending = set(futs)
+        cancelled = False
+        try:
+            while pending:
+                finished, pending = wait(pending, timeout=1.0, return_when=FIRST_COMPLETED)
+                for f in finished:
+                    if f.cancelled():
+                        continue
+                    done += 1
+                    err = f.exception() or f.result()
+                    if err:
+                        failed[futs[f]] = str(err)
+                    self.advance(f"{len(failed)} failed so far" if failed else "")
+                if not cancelled and self.is_cancelled():
+                    cancelled = True
+                    for f in pending:
+                        f.cancel()  # only affects items that haven't started
+                    running = sum(1 for f in pending if not f.cancelled())
+                    self.message(f"Cancelling: finishing {running} {noun}(s) already in progress" if running
+                                 else "Cancelling")
+                    pending = {f for f in pending if not f.cancelled()}
+        finally:
+            pool.shutdown(wait=True, cancel_futures=True)
+        if cancelled:
+            raise Cancelled({"done": done, "skipped": len(ids) - done, "failed": failed})
+        return {"done": done, "failed": failed}
 
 
 def register(kind: str):
@@ -110,8 +160,10 @@ def _run(job_id: int) -> None:
     try:
         result = _registry[kind](ctx) or {}
         ctx._update(status="done", result=result, finished_at=now())
-    except Cancelled:
-        ctx._update(status="cancelled", finished_at=now(), message="Cancelled")
+    except Cancelled as c:
+        r = c.result
+        msg = f"Cancelled after {r['done']} of {r['done'] + r['skipped']}" if "done" in r and "skipped" in r else "Cancelled"
+        ctx._update(status="cancelled", finished_at=now(), message=msg, result=r)
     except Exception as e:  # noqa: BLE001 — record any failure on the job
         log.exception("job %s failed", job_id)
         ctx._update(status="failed", error=f"{e}\n{traceback.format_exc()[-2000:]}", finished_at=now())

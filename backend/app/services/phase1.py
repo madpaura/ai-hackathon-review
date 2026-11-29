@@ -5,7 +5,7 @@ import hashlib
 import json
 import logging
 import re
-from concurrent.futures import ThreadPoolExecutor, as_completed
+
 from pathlib import Path
 
 from sqlalchemy import select
@@ -228,15 +228,8 @@ def _target_ids(params: dict) -> list[int]:
 
 def _run_batch(ctx: jobs.JobContext, ids: list[int], **kw) -> dict:
     ctx.set_total(len(ids) + 1, f"Processing {len(ids)} ideas")
-    failed: dict[int, str] = {}
-    with ThreadPoolExecutor(max_workers=max(1, get_settings().llm_concurrency)) as pool:
-        futs = {pool.submit(process_idea, i, **kw): i for i in ids}
-        for f in as_completed(futs):
-            err = f.result()
-            if err:
-                failed[futs[f]] = err
-            ctx.advance(f"{len(failed)} failed so far" if failed else "")
-            ctx.check_cancelled()
+    r = ctx.run_parallel(lambda i: process_idea(i, **kw), ids, get_settings().llm_concurrency, "idea")
+    failed = r["failed"]
     ctx.message("Clustering & ranking")
     stats = analytics.run()
     ctx.advance("Done")

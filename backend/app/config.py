@@ -44,6 +44,9 @@ class Settings(BaseSettings):
     ollama_base_url: str = "http://localhost:11434/v1"
 
     use_docling: bool = True  # used only if docling is importable
+    # Development aid: allow admins to permanently delete imported ideas (and everything linked to them).
+    # Keep false on servers holding real submissions.
+    allow_idea_delete: bool = False
     worker_threads: int = 4
 
     @property

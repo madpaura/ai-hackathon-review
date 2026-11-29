@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
-from concurrent.futures import ThreadPoolExecutor, as_completed
+
 from pathlib import Path
 
 from sqlalchemy import select
@@ -166,12 +166,10 @@ def job_evaluate(ctx: jobs.JobContext) -> dict:
             q = select(Idea.id).where(Idea.id.in_(ctx.params["idea_ids"]))
         ids = list(db.scalars(q))
     ctx.set_total(len(ids), f"Evaluating {len(ids)} final submissions")
-    failed = {}
-    with ThreadPoolExecutor(max_workers=max(1, min(3, get_settings().llm_concurrency))) as pool:
-        futs = {pool.submit(evaluate_idea, i, bool(ctx.params.get("force"))): i for i in ids}
-        for f in as_completed(futs):
-            if err := f.result():
-                failed[futs[f]] = err
-            ctx.advance()
-    rank_phase2()
+    force = bool(ctx.params.get("force"))
+    try:
+        r = ctx.run_parallel(lambda i: evaluate_idea(i, force), ids, min(3, get_settings().llm_concurrency), "submission")
+    finally:
+        rank_phase2()  # keep the leaderboard consistent with whatever was evaluated, even on cancel
+    failed = r["failed"]
     return {"evaluated": len(ids), "failed": failed}

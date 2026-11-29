@@ -425,9 +425,10 @@ def send_test(db: Session, to: str) -> None:
                                      "This is a test message. SMTP settings are working."))
 
 
-def send_ids(ids: list[int], actor: str, progress=None) -> dict:
+def send_ids(ids: list[int], actor: str, progress=None, should_stop=None) -> dict:
     """Send the given outbox entries over one SMTP connection. Returns counts."""
     sent = failed = skipped = 0
+    stopped = False
     with SessionLocal() as db:
         cfg = get_config(db)
         notes = list(db.scalars(select(Notification).where(Notification.id.in_(ids))
@@ -445,6 +446,9 @@ def send_ids(ids: list[int], actor: str, progress=None) -> dict:
             return {"sent": 0, "failed": len(todo), "skipped": skipped, "error": str(e)}
         try:
             for n in todo:
+                if should_stop and should_stop():
+                    stopped = True
+                    break
                 n.attempts += 1
                 if not EMAIL_RE.match(n.to_email or ""):
                     n.status, n.error = "needs_address", "No valid recipient address"
@@ -471,11 +475,17 @@ def send_ids(ids: list[int], actor: str, progress=None) -> dict:
                 server.quit()
             except (smtplib.SMTPException, OSError):
                 pass
-    return {"sent": sent, "failed": failed, "skipped": skipped}
+    out = {"sent": sent, "failed": failed, "skipped": skipped}
+    if stopped:
+        out["not_sent"] = len(todo) - sent - failed  # still pending in the Outbox
+    return out
 
 
 @jobs.register("email_send")
 def job_send(ctx: jobs.JobContext) -> dict:
     ids = list(ctx.params.get("ids") or [])
     ctx.set_total(len(ids), f"Sending {len(ids)} emails")
-    return send_ids(ids, ctx.actor, progress=lambda: ctx.advance())
+    r = send_ids(ids, ctx.actor, progress=lambda: ctx.advance(), should_stop=ctx.is_cancelled)
+    if "not_sent" in r:
+        raise jobs.Cancelled({**r, "done": r["sent"] + r["failed"], "skipped": r["not_sent"]})
+    return r

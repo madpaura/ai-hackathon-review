@@ -21,7 +21,7 @@ from ..llm.base import LLMError
 from ..llm.factory import PROVIDERS, build_provider
 from ..models import (AuditEvent, Criterion, Idea, ImportBatch, Job, LLMUsage, PromptVersion, Review, SavedView,
                       Transition, User)
-from ..services import export, extract, ingest, jobs, panel, phase1, prompts
+from ..services import cleanup, export, extract, ingest, jobs, panel, phase1, prompts
 from ..services.extract import docling_available
 
 router = APIRouter(prefix="/api", tags=["admin"])
@@ -81,9 +81,74 @@ def import_commit(body: CommitIn, db: Session = Depends(get_db), user: User = De
 
 @router.get("/imports")
 def list_imports(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    counts = dict(db.execute(select(Idea.import_batch_id, func.count()).group_by(Idea.import_batch_id)).all())
     return [{"id": b.id, "filename": b.filename, "rows": b.rows, "created": b.created, "updated": b.updated,
-             "issues": len(b.issues or []), "by": b.created_by, "at": b.created_at.isoformat()}
+             "issues": len(b.issues or []), "by": b.created_by, "at": b.created_at.isoformat(),
+             "ideas_now": counts.get(b.id, 0)}
             for b in db.scalars(select(ImportBatch).order_by(ImportBatch.id.desc()).limit(50))]
+
+
+# ---------------- removing ideas (development iterations) ----------------
+@router.get("/data/status")
+def data_status(db: Session = Depends(get_db), _: User = Depends(require_admin)):
+    return {"delete_allowed": cleanup.allowed(), "ideas": db.scalar(select(func.count()).select_from(Idea)) or 0}
+
+
+class DeleteIn(BaseModel):
+    ids: list[int] = Field(default_factory=list)
+    confirm: str = ""
+
+
+def _after_delete(user: User, db: Session, out: dict) -> dict:
+    remaining = db.scalar(select(func.count()).select_from(Idea)) or 0
+    out["remaining"] = remaining
+    if remaining and out["deleted"]:
+        out["analytics_job"] = jobs.submit("analytics", {}, user.username).id  # re-rank / re-cluster the rest
+    return out
+
+
+@router.post("/ideas/delete")
+def delete_selected(body: DeleteIn, db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    cleanup.require_allowed()
+    if not body.ids:
+        raise HTTPException(400, "No ideas selected")
+    expected = f"DELETE {len(body.ids)}"
+    if body.confirm.strip() != expected:
+        raise HTTPException(400, f"Type {expected} to confirm")
+    cleanup.require_no_running_jobs(db)
+    return _after_delete(user, db, cleanup.delete_ideas(db, body.ids, user, "selected"))
+
+
+@router.post("/imports/{batch_id}/delete")
+def delete_import(batch_id: int, body: DeleteIn, db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    cleanup.require_allowed()
+    b = db.get(ImportBatch, batch_id)
+    if not b:
+        raise HTTPException(404, "Import not found")
+    ids = list(db.scalars(select(Idea.id).where(Idea.import_batch_id == batch_id)))
+    expected = f"DELETE {len(ids)}"
+    if body.confirm.strip() != expected:
+        raise HTTPException(400, f"Type {expected} to confirm")
+    cleanup.require_no_running_jobs(db)
+    if not ids:
+        db.delete(b)
+        db.commit()
+        return _after_delete(user, db, {"deleted": 0, "backup": None})
+    return _after_delete(user, db, cleanup.delete_ideas(db, ids, user, f"import:{b.filename}"))
+
+
+@router.post("/ideas/delete-all")
+def delete_all(body: DeleteIn, db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    cleanup.require_allowed()
+    if body.confirm.strip() != "DELETE ALL IDEAS":
+        raise HTTPException(400, "Type DELETE ALL IDEAS to confirm")
+    cleanup.require_no_running_jobs(db)
+    ids = list(db.scalars(select(Idea.id)))
+    out = cleanup.delete_ideas(db, ids, user, "all") if ids else {"deleted": 0, "backup": None}
+    for b in db.scalars(select(ImportBatch)):  # fresh start: clear the import history as well
+        db.delete(b)
+    db.commit()
+    return _after_delete(user, db, out)
 
 
 # ---------------- pipeline & jobs ----------------

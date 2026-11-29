@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { api } from "../api";
+import { useAuth } from "../auth";
 import type { Job } from "../types";
 
 export const STATUS_STYLE: Record<string, string> = {
@@ -115,14 +116,27 @@ export function useJob(jobId: number | null, onDone?: (j: Job) => void) {
 }
 
 export function JobProgress({ job }: { job: Job | null }) {
+  const { user } = useAuth();
+  const [requested, setRequested] = useState(false);
   if (!job) return null;
   const pct = job.total ? Math.round((job.progress / job.total) * 100) : 0;
-  const tone = job.status === "failed" ? "bg-rose-500" : job.status === "done" ? "bg-emerald-500" : "bg-brand-500";
+  const tone = job.status === "failed" ? "bg-rose-500" : job.status === "done" ? "bg-emerald-500"
+    : job.status === "cancelled" ? "bg-slate-400" : job.status === "cancelling" ? "bg-amber-500" : "bg-brand-500";
+  const active = job.status === "queued" || job.status === "running";
+  const label = job.status === "cancelling" ? "cancelling…" : job.status;
   return (
     <div className="card px-4 py-3">
-      <div className="flex justify-between text-sm mb-1.5">
-        <span className="font-medium">{job.kind.replaceAll("_", " ")} · {job.status}</span>
-        <span className="text-muted tabular-nums">{job.progress}/{job.total} {job.message && `· ${job.message}`}</span>
+      <div className="flex justify-between items-center gap-3 text-sm mb-1.5">
+        <span className="font-medium">{job.kind.replaceAll("_", " ")} · {label}</span>
+        <span className="flex items-center gap-3">
+          <span className="text-muted tabular-nums">{job.progress}/{job.total} {job.message && `· ${job.message}`}</span>
+          {active && user?.role === "admin" && (
+            <button className="btn-ghost !py-0.5 !text-xs !text-rose-700" disabled={requested} title="Stop this job. Items not yet started are skipped; items already in progress finish."
+              onClick={async () => { setRequested(true); try { await api.post(`/api/jobs/${job.id}/cancel`); } catch { setRequested(false); } }}>
+              {requested ? "Cancelling…" : "Cancel"}
+            </button>
+          )}
+        </span>
       </div>
       <div className="h-2 rounded-full bg-slate-100 overflow-hidden"><div className={`h-full ${tone} transition-all`} style={{ width: `${job.status === "done" ? 100 : pct}%` }} /></div>
       {job.status === "failed" && <pre className="mt-2 text-xs text-rose-700 whitespace-pre-wrap max-h-40 overflow-auto">{job.error}</pre>}

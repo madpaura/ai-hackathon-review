@@ -1,7 +1,10 @@
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api";
-import { ErrorNote, JobProgress, useJob } from "../components/ui";
+import { DeleteConfirm, deletedMessage, type DeleteResult } from "../components/DeleteConfirm";
+import { ErrorNote, JobProgress, fmtDate, useJob } from "../components/ui";
+
+interface Batch { id: number; filename: string; rows: number; created: number; updated: number; issues: number; by: string; at: string; ideas_now: number }
 
 interface Preview { token: string; filename: string; rows: number; headers: string[]; mapping: Record<string, string | null>; fields: Record<string, string>; unmapped_headers: string[]; sample: Record<string, string>[]; issues: { level: string; row: number | null; message: string }[] }
 
@@ -13,6 +16,15 @@ export default function ImportPage() {
   const [err, setErr] = useState<string | null>(null);
   const [result, setResult] = useState<{ rows: number; created: number; updated: number; job_id: number | null } | null>(null);
   const job = useJob(result?.job_id ?? null);
+  const [batches, setBatches] = useState<Batch[]>([]);
+  const [status, setStatus] = useState<{ delete_allowed: boolean; ideas: number } | null>(null);
+  const [del, setDel] = useState<{ kind: "batch"; b: Batch } | { kind: "all" } | null>(null);
+  const [info, setInfo] = useState("");
+  const loadHistory = useCallback(() => {
+    api.get<Batch[]>("/api/imports").then(setBatches).catch(() => {});
+    api.get<{ delete_allowed: boolean; ideas: number }>("/api/data/status").then(setStatus).catch(() => {});
+  }, []);
+  useEffect(() => { loadHistory(); }, [loadHistory, result]);
 
   async function upload(f: File) {
     setBusy(true); setErr(null); setResult(null);
@@ -61,6 +73,44 @@ export default function ImportPage() {
           {job && <JobProgress job={job} />}
         </div>
       )}
+
+      <div className="card p-4 space-y-3">
+        <div className="flex justify-between items-center"><div className="font-semibold">Previous imports</div>
+          {status && <span className="text-xs text-muted">{status.ideas} ideas in the system</span>}</div>
+        {batches.length === 0 ? <p className="text-sm text-muted">No imports yet.</p> : (
+          <table className="w-full text-sm"><thead><tr className="text-left text-xs text-muted border-b border-line"><th className="py-2">File</th><th>When</th><th>By</th><th>Rows</th><th>New / updated</th><th>Ideas now</th><th /></tr></thead>
+            <tbody>{batches.map((b) => (
+              <tr key={b.id} className="border-b border-line">
+                <td className="py-2 font-medium">{b.filename}</td><td className="text-xs">{fmtDate(b.at)}</td><td className="text-xs">{b.by}</td>
+                <td className="tabular-nums">{b.rows}</td><td className="tabular-nums">{b.created} / {b.updated}</td>
+                <td className="tabular-nums" title="Ideas whose latest import was this file">{b.ideas_now}</td>
+                <td className="text-right">{status?.delete_allowed && <button className="btn-ghost !text-rose-700" onClick={() => setDel({ kind: "batch", b })}>Delete {b.ideas_now} idea{b.ideas_now === 1 ? "" : "s"}…</button>}</td>
+              </tr>))}</tbody></table>
+        )}
+        {info && <div className="text-sm text-emerald-700">{info}</div>}
+      </div>
+
+      {status && (
+        <div className={`card p-4 space-y-2 ${status.delete_allowed ? "border-rose-200" : ""}`}>
+          <div className="font-semibold text-rose-700">Danger zone: start a fresh iteration</div>
+          {status.delete_allowed ? <>
+            <p className="text-sm text-muted">Delete every idea and the import history, then import again. Users, prompts, rubric, AI connections, settings and saved views are kept. A database backup is taken first.</p>
+            <button className="btn-danger" disabled={!status.ideas} onClick={() => setDel({ kind: "all" })}>Delete all {status.ideas} ideas…</button>
+          </> : <p className="text-sm text-muted">Removing imported ideas is turned off on this server. For development, add <code>HRS_ALLOW_IDEA_DELETE=true</code> to <code>.env</code> and restart. Keep it off where real submissions live.</p>}
+        </div>
+      )}
+
+      <DeleteConfirm open={!!del} onClose={() => setDel(null)}
+        title={del?.kind === "all" ? "Delete ALL ideas" : `Delete ideas from ${del?.kind === "batch" ? del.b.filename : ""}`}
+        count={del?.kind === "all" ? status?.ideas ?? 0 : del?.kind === "batch" ? del.b.ideas_now : 0}
+        phrase={del?.kind === "all" ? "DELETE ALL IDEAS" : `DELETE ${del?.kind === "batch" ? del.b.ideas_now : 0}`}
+        onConfirm={async () => {
+          const r = del?.kind === "all"
+            ? await api.post<DeleteResult>("/api/ideas/delete-all", { confirm: "DELETE ALL IDEAS" })
+            : await api.post<DeleteResult>(`/api/imports/${del?.kind === "batch" ? del.b.id : 0}/delete`, { confirm: `DELETE ${del?.kind === "batch" ? del.b.ideas_now : 0}` });
+          setInfo(deletedMessage(r)); setResult(null); setP(null); loadHistory();
+          return r;
+        }} />
     </div>
   );
 }

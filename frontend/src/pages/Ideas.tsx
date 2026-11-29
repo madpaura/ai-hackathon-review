@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api";
 import { canReview, isAdmin, useAuth } from "../auth";
+import { DeleteConfirm, deletedMessage, type DeleteResult } from "../components/DeleteConfirm";
 import { ColumnChooser, ViewManager, type ColumnPreset } from "../components/GridViews";
 import { ErrorNote, JobProgress, Modal, RecBadge, ScoreBar, StatusBadge, TierBadge, useJob } from "../components/ui";
 import type { Criterion, IdeaRow } from "../types";
@@ -57,6 +58,9 @@ export default function Ideas() {
   const [selected, setSelected] = useState<IdeaRow[]>([]);
   const [err, setErr] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
+  const [canDelete, setCanDelete] = useState(false);
+  const [info, setInfo] = useState("");
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const [jobId, setJobId] = useState<number | null>(null);
   const [bulk, setBulk] = useState<{ action: string; value: string; reason: string } | null>(null);
 
@@ -68,6 +72,7 @@ export default function Ideas() {
     } catch (e) { setErr((e as Error).message); }
   }, []);
   useEffect(() => { load(); }, [load]);
+  useEffect(() => { if (isAdmin(user)) api.get<{ delete_allowed: boolean }>("/api/data/status").then((r) => setCanDelete(r.delete_allowed)).catch(() => {}); }, [user]);
   const critKeys = useMemo(() => crits.map((c) => c.key), [crits]);
   const viewPresets = useMemo(() => presets(critKeys), [critKeys]);
   const job = useJob(jobId, () => load());
@@ -77,10 +82,10 @@ export default function Ideas() {
   const columnDefs = useMemo<(ColDef<IdeaRow> | ColGroupDef<IdeaRow>)[]>(() => [
     {
       headerName: "Idea", children: [
-        { field: "rank_overall", headerName: "#", width: 70, pinned: "left", sort: "asc" },
-        { field: "project_id", headerName: "ID", width: 110, pinned: "left" },
+        { field: "rank_overall", headerName: "#", initialWidth: 70, initialPinned: "left", initialSort: "asc" },
+        { field: "project_id", headerName: "ID", initialWidth: 110, initialPinned: "left" },
         {
-          field: "title", headerName: "Title", width: 300, pinned: "left",
+          field: "title", headerName: "Title", initialWidth: 300, initialPinned: "left",
           cellRenderer: (p: ICellRendererParams<IdeaRow>) => (
             <span className="flex items-center gap-1.5">
               {p.data?.conflicted && <span title="Conflict of interest: you cannot review this" className="chip bg-slate-200 text-slate-600">COI</span>}
@@ -89,57 +94,57 @@ export default function Ideas() {
             </span>
           ),
         },
-        { field: "status", width: 140, cellRenderer: (p: ICellRendererParams<IdeaRow>) => <StatusBadge status={p.value} /> },
-        { field: "cluster_label", headerName: "Cluster", width: 180 },
-        { field: "ai_category", headerName: "AI Category", width: 160, hide: true },
-        { field: "tags", width: 140, valueFormatter: (p) => (p.value || []).join(", ") },
+        { field: "status", initialWidth: 140, cellRenderer: (p: ICellRendererParams<IdeaRow>) => <StatusBadge status={p.value} /> },
+        { field: "cluster_label", headerName: "Cluster", initialWidth: 180 },
+        { field: "ai_category", headerName: "AI Category", initialWidth: 160, initialHide: true },
+        { field: "tags", initialWidth: 140, valueFormatter: (p) => (p.value || []).join(", ") },
       ],
     },
     {
       headerName: "AI Assessment", children: [
-        { field: "ai_score", headerName: "AI Score", width: 140, filter: "agNumberColumnFilter", cellRenderer: (p: ICellRendererParams<IdeaRow>) => <ScoreBar value={p.value} width={60} /> },
-        { field: "tier", width: 90, cellRenderer: (p: ICellRendererParams<IdeaRow>) => <TierBadge tier={p.value} /> },
-        { field: "percentile", headerName: "Pctl", width: 80, filter: "agNumberColumnFilter" },
-        { field: "rank_change", headerName: "Δ Rank", width: 85, valueFormatter: (p) => (p.value ? (p.value > 0 ? `▲${p.value}` : `▼${-p.value}`) : "") },
-        { field: "rank_in_cluster", headerName: "Rank in cluster", width: 110 },
-        { field: "ai_recommendation", headerName: "AI Rec.", width: 120, cellRenderer: (p: ICellRendererParams<IdeaRow>) => <RecBadge rec={p.value} /> },
-        { field: "ai_confidence", headerName: "Conf.", width: 80, valueFormatter: (p) => (p.value != null ? `${Math.round(p.value * 100)}%` : "") },
-        { field: "z_score", headerName: "Z", width: 70 },
-        { field: "outlier_flag", headerName: "Outlier", width: 110 },
-        { field: "max_similarity", headerName: "Max sim.", width: 90, valueFormatter: (p) => (p.value != null ? p.value.toFixed(2) : "") },
-        { field: "nearest_title", headerName: "Most similar", width: 200, hide: true },
-        { field: "red_flags_count", headerName: "Flags", width: 75, tooltipField: "red_flags", cellClass: (p) => (p.value ? "text-rose-700 font-semibold" : "") },
-        { field: "docs_ok", headerName: "Docs", width: 80, valueGetter: (p) => `${p.data?.docs_ok}/${p.data?.doc_count}`, cellClass: (p) => (p.data?.docs_failed ? "text-rose-700" : "") },
-        ...crits.map<ColDef<IdeaRow>>((c) => ({ field: `score_${c.key}`, headerName: c.name, width: 110, filter: "agNumberColumnFilter", headerTooltip: c.description, hide: false })),
+        { field: "ai_score", headerName: "AI Score", initialWidth: 140, filter: "agNumberColumnFilter", cellRenderer: (p: ICellRendererParams<IdeaRow>) => <ScoreBar value={p.value} width={60} /> },
+        { field: "tier", initialWidth: 90, cellRenderer: (p: ICellRendererParams<IdeaRow>) => <TierBadge tier={p.value} /> },
+        { field: "percentile", headerName: "Pctl", initialWidth: 80, filter: "agNumberColumnFilter" },
+        { field: "rank_change", headerName: "Δ Rank", initialWidth: 85, valueFormatter: (p) => (p.value ? (p.value > 0 ? `▲${p.value}` : `▼${-p.value}`) : "") },
+        { field: "rank_in_cluster", headerName: "Rank in cluster", initialWidth: 110 },
+        { field: "ai_recommendation", headerName: "AI Rec.", initialWidth: 120, cellRenderer: (p: ICellRendererParams<IdeaRow>) => <RecBadge rec={p.value} /> },
+        { field: "ai_confidence", headerName: "Conf.", initialWidth: 80, valueFormatter: (p) => (p.value != null ? `${Math.round(p.value * 100)}%` : "") },
+        { field: "z_score", headerName: "Z", initialWidth: 70 },
+        { field: "outlier_flag", headerName: "Outlier", initialWidth: 110 },
+        { field: "max_similarity", headerName: "Max sim.", initialWidth: 90, valueFormatter: (p) => (p.value != null ? p.value.toFixed(2) : "") },
+        { field: "nearest_title", headerName: "Most similar", initialWidth: 200, initialHide: true },
+        { field: "red_flags_count", headerName: "Flags", initialWidth: 75, tooltipField: "red_flags", cellClass: (p) => (p.value ? "text-rose-700 font-semibold" : "") },
+        { field: "docs_ok", headerName: "Docs", initialWidth: 80, valueGetter: (p) => `${p.data?.docs_ok}/${p.data?.doc_count}`, cellClass: (p) => (p.data?.docs_failed ? "text-rose-700" : "") },
+        ...crits.map<ColDef<IdeaRow>>((c) => ({ field: `score_${c.key}`, headerName: c.name, initialWidth: 110, filter: "agNumberColumnFilter", headerTooltip: c.description })),
       ],
     },
     {
       headerName: "Panel", children: [
-        { field: "panel_avg", headerName: "Panel avg", width: 120, cellRenderer: (p: ICellRendererParams<IdeaRow>) => <ScoreBar value={p.value} width={50} /> },
-        { field: "reviews_count", headerName: "# Rev.", width: 80 },
-        { field: "panel_stdev", headerName: "Spread", width: 85 },
-        { field: "ai_human_gap", headerName: "Panel−AI", width: 95, cellClass: (p) => (p.value != null && Math.abs(p.value) >= 15 ? "text-orange-700 font-semibold" : "") },
-        { colId: "votes", headerName: "Votes", width: 110, valueGetter: (p) => (p.data ? `✓${p.data.accept} ✗${p.data.reject} ⏸${p.data.hold}` : "") },
-        { field: "my_score", headerName: "My score", width: 95 },
-        { field: "my_recommendation", headerName: "My rec.", width: 100, cellRenderer: (p: ICellRendererParams<IdeaRow>) => <RecBadge rec={p.value} /> },
-        { field: "final_decision", headerName: "Decision", width: 120 },
-        { field: "email_status", headerName: "Email", width: 150, cellClass: (p) => (/needs address|failed/.test(p.value || "") ? "text-rose-700" : /sent/.test(p.value || "") ? "text-emerald-700" : "") },
-        { field: "decision_reason", headerName: "Decision reason", width: 200, hide: true },
+        { field: "panel_avg", headerName: "Panel avg", initialWidth: 120, cellRenderer: (p: ICellRendererParams<IdeaRow>) => <ScoreBar value={p.value} width={50} /> },
+        { field: "reviews_count", headerName: "# Rev.", initialWidth: 80 },
+        { field: "panel_stdev", headerName: "Spread", initialWidth: 85 },
+        { field: "ai_human_gap", headerName: "Panel−AI", initialWidth: 95, cellClass: (p) => (p.value != null && Math.abs(p.value) >= 15 ? "text-orange-700 font-semibold" : "") },
+        { colId: "votes", headerName: "Votes", initialWidth: 110, valueGetter: (p) => (p.data ? `✓${p.data.accept} ✗${p.data.reject} ⏸${p.data.hold}` : "") },
+        { field: "my_score", headerName: "My score", initialWidth: 95 },
+        { field: "my_recommendation", headerName: "My rec.", initialWidth: 100, cellRenderer: (p: ICellRendererParams<IdeaRow>) => <RecBadge rec={p.value} /> },
+        { field: "final_decision", headerName: "Decision", initialWidth: 120 },
+        { field: "email_status", headerName: "Email", initialWidth: 150, cellClass: (p) => (/needs address|failed/.test(p.value || "") ? "text-rose-700" : /sent/.test(p.value || "") ? "text-emerald-700" : "") },
+        { field: "decision_reason", headerName: "Decision reason", initialWidth: 200, initialHide: true },
       ],
     },
     {
       headerName: "Submission", children: [
-        { field: "employee_name", headerName: "Submitter", width: 150 },
-        { field: "submitter_email", headerName: "Email address", width: 200, hide: true },
-        { field: "team", width: 130 }, { field: "group", width: 130, hide: true }, { field: "team_name", headerName: "Team name", width: 140, hide: true },
-        { field: "team_members", headerName: "Members", width: 180, hide: true },
-        { field: "problem_statement", headerName: "Problem statement", width: 320, tooltipField: "problem_statement" },
-        { field: "impact", headerName: "Impact (submitted)", width: 280, hide: true, tooltipField: "impact" },
-        { field: "category", headerName: "Category (submitted)", width: 150, hide: true },
-        { field: "keywords", headerName: "Keywords (submitted)", width: 180, hide: true },
-        { field: "ai_keywords", headerName: "AI keywords", width: 220, hide: true },
-        { field: "entry_status", headerName: "Entry status", width: 120, hide: true },
-        { field: "ai_prompt_version", headerName: "Prompt", width: 140, hide: true },
+        { field: "employee_name", headerName: "Submitter", initialWidth: 150 },
+        { field: "submitter_email", headerName: "Email address", initialWidth: 200, initialHide: true },
+        { field: "team", initialWidth: 130 }, { field: "group", initialWidth: 130, initialHide: true }, { field: "team_name", headerName: "Team name", initialWidth: 140, initialHide: true },
+        { field: "team_members", headerName: "Members", initialWidth: 180, initialHide: true },
+        { field: "problem_statement", headerName: "Problem statement", initialWidth: 320, tooltipField: "problem_statement" },
+        { field: "impact", headerName: "Impact (submitted)", initialWidth: 280, initialHide: true, tooltipField: "impact" },
+        { field: "category", headerName: "Category (submitted)", initialWidth: 150, initialHide: true },
+        { field: "keywords", headerName: "Keywords (submitted)", initialWidth: 180, initialHide: true },
+        { field: "ai_keywords", headerName: "AI keywords", initialWidth: 220, initialHide: true },
+        { field: "entry_status", headerName: "Entry status", initialWidth: 120, initialHide: true },
+        { field: "ai_prompt_version", headerName: "Prompt", initialWidth: 140, initialHide: true },
       ],
     },
   ], [crits]);
@@ -185,9 +190,11 @@ export default function Ideas() {
         </div>
       </div>
 
-      {job && !["done"].includes(job.status) && <JobProgress job={job} />}
+      {job && !["done", "cancelled"].includes(job.status) && <JobProgress job={job} />}
       {job?.status === "done" && <div className="text-sm text-emerald-700">✓ {job.kind.replaceAll("_", " ")} finished: {JSON.stringify(job.result?.analytics ?? job.result)}</div>}
+      {job?.status === "cancelled" && <div className="text-sm text-slate-600">{job.kind.replaceAll("_", " ")}: {job.message}. Ideas already processed keep their results; run the pipeline again to continue.</div>}
       <ErrorNote error={err} />
+      {info && <div className="text-sm text-emerald-700 flex gap-2">{info}<button className="text-muted" onClick={() => setInfo("")}>×</button></div>}
       {notice && <div className="text-sm text-brand-700">✉ {notice} {isAdmin(user) && <button className="underline" onClick={() => nav("/outbox")}>Open Outbox</button>}</div>}
 
       <div className="flex items-center justify-between gap-2 flex-wrap">
@@ -215,6 +222,7 @@ export default function Ideas() {
           {isAdmin(user) && <>
             <button className="btn-ghost" onClick={() => setBulk({ action: "transition", value: "SHORTLISTED", reason: "" })}>Set decision</button>
             <button className="btn-ghost" onClick={() => runPipeline("phase1", selected.map((s) => s.id))}>Re-process selected</button>
+            {canDelete && <button className="btn-ghost !text-rose-700" onClick={() => setConfirmDelete(true)}>Delete…</button>}
           </>}
           <button className="btn-ghost" onClick={() => gridApi?.deselectAll()}>Clear</button>
         </div>
@@ -239,6 +247,15 @@ export default function Ideas() {
           animateRows
         />
       </div>
+
+      <DeleteConfirm open={confirmDelete} title={`Delete ${selected.length} selected idea${selected.length === 1 ? "" : "s"}`}
+        count={selected.length} phrase={`DELETE ${selected.length}`} onClose={() => setConfirmDelete(false)}
+        onConfirm={async () => {
+          const r = await api.post<DeleteResult>("/api/ideas/delete", { ids: selected.map((s) => s.id), confirm: `DELETE ${selected.length}` });
+          setInfo(deletedMessage(r)); gridApi?.deselectAll(); load();
+          if (r.analytics_job) setJobId(r.analytics_job);
+          return r;
+        }} />
 
       <Modal open={!!bulk} onClose={() => setBulk(null)} title={bulk?.action === "tag" ? "Tag selected ideas" : "Set decision for selected ideas"}>
         {bulk && (

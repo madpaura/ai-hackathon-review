@@ -35,3 +35,8 @@ def test_state_machine():
 
 def test_render_leaves_unknown_placeholders():
     assert render("{{a}} {{ b }} {{c}}", a="1", b="2") == "1 2 {{c}}"
+
+
+def test_unknown_api_route_is_404_not_spa(client):
+    r = client.get("/api/definitely-not-a-route")
+    assert r.status_code in (401, 404) and "html" not in r.headers.get("content-type", "")
