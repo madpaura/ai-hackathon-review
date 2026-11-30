@@ -126,6 +126,21 @@ Then:
 
 Reviewers see a **Visual evidence** gallery on each idea (thumbnails, intent, zoom with full analysis) and an *Images* tab per document. The mock provider only produces placeholder descriptions. Use Anthropic, OpenAI/Azure, or an Ollama vision model for real analysis.
 
+## Running the AI pipeline on existing data
+
+**Shortlisting → Run AI pipeline…** (or select ideas → **Run AI on selected…**) lets you pick the steps:
+
+| Step | Model calls |
+|---|---|
+| 1 Fetch attachments · 2 Extract text & images | none |
+| 3 Describe images | vision |
+| 4 Document wikis · 5 Idea wiki | text (fast model) |
+| 6 Score against the rubric | text |
+| 7 Themes · 8 Similarity & duplicates | text / embeddings |
+| Rank, tiers & outliers | none, always runs |
+
+Presets: **Full pipeline**; **Score & rank only** (jump straight to analysis on the data you already have; ideas without a wiki are scored from their form fields); **Rebuild wikis & score**; **Themes & similarity only**. Limit a run to ideas without a score or ideas with errors. Steps whose inputs did not change are reused unless you tick *Redo*. Re-running AI never takes an idea out of review or overrides a panel decision. The Import page offers the same choice for what runs after an import, including nothing at all.
+
 ## What reviewers get
 
 - **Added columns** on every idea: AI score, per-criterion scores, rank, rank in cluster, percentile, tier, z-score, outlier flag, cluster, nearest idea and similarity, duplicate flag, AI recommendation and confidence, red flags, unsupported claims, document coverage, panel average and spread, votes, panel−AI gap, my score.

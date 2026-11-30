@@ -20,6 +20,8 @@ RUNTIME_KEYS: dict[str, Any] = {
     "tier_bottom_pct": 20,          # bottom X% -> Bottom tier
     "normalize_reviewers": False,   # z-normalise reviewer scores for panel average
     "coi_enforced": True,           # block reviewers from scoring own team
+    "clustering_mode": "taxonomy",  # taxonomy (admin's theme list, LLM-classified) | auto (embedding clusters)
+    "taxonomy": None,               # [{name, description}]; None = built-in default list
     # ---- document extraction ----
     "extractor_chain": ["docling", "builtin"],   # tried in order; builtin is always the final fallback
     "docling_ocr": True,

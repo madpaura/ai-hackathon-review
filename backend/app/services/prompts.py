@@ -106,6 +106,31 @@ Analyse the attached image.
   illustrative only?
 - relevance: high (core evidence or architecture), medium, low, or decorative (logos, stock photos, icons).""",
     },
+    "classify_ideas": {
+        "description": "Puts each idea into one of the broad themes you define below (shown as 'Theme' everywhere). "
+                       "Edit the theme list and descriptions to change how ideas are grouped.",
+        "placeholders": "taxonomy, ideas",
+        "system": "You classify hackathon ideas into a fixed list of business and engineering themes for a review "
+                  "panel. Judge by the problem being solved and who benefits, not by the technology used: an LLM "
+                  "chatbot that answers verification questions belongs to the verification theme, not to AI "
+                  "infrastructure. Apply the themes consistently across all ideas. " + GUARD,
+        "template": """Assign every idea below to exactly one primary theme from this list. Use the theme names exactly as written.
+
+## Themes
+{{taxonomy}}
+
+## Rules
+- category: the single best-fitting theme, based on the main problem and the main beneficiaries.
+- secondary: a second theme only when the idea clearly spans two; otherwise "".
+- confidence: 0-1. Use below 0.5 when the idea is vague or fits several themes equally.
+- reason: one short sentence naming the deciding evidence.
+- Use "Other" only when no theme fits; never invent new themes.
+- Return one item per idea, using the idea's numeric id.
+
+<submission>
+{{ideas}}
+</submission>""",
+    },
     "cluster_names": {
         "description": "Names each cluster of similar ideas.",
         "placeholders": "clusters",

@@ -132,6 +132,9 @@ class MockProvider(LLMProvider):
         elif task == "eval_phase2":
             data = self._eval(ctx.get("text", ""), ctx.get("criteria", []), ctx.get("code_profile", {}),
                               ctx.get("salt", ""))
+        elif task == "classify_ideas":
+            data = {"items": [_mock_classify(int(iid), card, ctx.get("taxonomy", []))
+                              for iid, card in (ctx.get("ideas") or {}).items()]}
         elif task == "cluster_names":
             data = {"clusters": [
                 {"cluster_id": int(cid), "label": " / ".join(w.title() for w in _keywords(txt, 3)) or f"Cluster {cid}",
@@ -226,3 +229,25 @@ def _fill(schema: dict):
     if "enum" in schema:
         return schema["enum"][0]
     return ""
+
+
+def _stem(w: str) -> str:
+    return w[:6]
+
+
+def _mock_classify(iid: int, card: str, taxonomy: list[dict]) -> dict:
+    """Keyword overlap between the idea and each theme's name + description."""
+    words = {_stem(w) for w in re.findall(r"[a-z][a-z\-]{2,}", card.lower()) if w not in STOP}
+    ranked = []
+    for c in taxonomy:
+        terms = {_stem(w) for w in re.findall(r"[a-z][a-z\-]{2,}", f"{c['name']} {c.get('description', '')}".lower())
+                 if w not in STOP}
+        ranked.append((len(words & terms), c["name"]))
+    ranked.sort(key=lambda x: (-x[0], x[1]))
+    if not ranked or ranked[0][0] == 0:
+        return {"id": iid, "category": "Other", "secondary": "", "confidence": 0.2,
+                "reason": "No theme keywords found (mock)."}
+    best, second = ranked[0], ranked[1] if len(ranked) > 1 else (0, "")
+    return {"id": iid, "category": best[1], "secondary": second[1] if second[0] >= max(2, best[0] - 1) else "",
+            "confidence": round(min(0.95, 0.35 + 0.1 * best[0]), 2),
+            "reason": f"Shares {best[0]} key terms with this theme (mock heuristic)."}

@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { Link, useNavigate } from "react-router-dom";
 import { api } from "../api";
 import { isAdmin, useAuth } from "../auth";
 import { ErrorNote, JobProgress, RecBadge, Spinner, fmtDate, useJob } from "../components/ui";
 import type { IdeaRow, PromptGroup, PromptVersion } from "../types";
+import { NewRunModal } from "./Runs";
 
 interface Crit { key: string; name: string; description: string; weight: number; active: boolean; }
 interface DryRow { idea_id: number; project_id: string; title: string; before: { score: number | null; recommendation: string; scores: Record<string, number> }; after: { score: number | null; recommendation: string; scores: Record<string, number>; summary: string; red_flags: string[] } }
@@ -19,6 +21,8 @@ export default function PromptStudio() {
   const [err, setErr] = useState<string | null>(null);
   const [msg, setMsg] = useState("");
   const [jobId, setJobId] = useState<number | null>(null);
+  const [runFor, setRunFor] = useState<number | null>(null);
+  const nav = useNavigate();
   const job = useJob(jobId);
 
   const load = useCallback(async () => {
@@ -73,12 +77,16 @@ export default function PromptStudio() {
               {sel && !sel.active && !dirty && <button className="btn-ghost" onClick={() => activate(sel)}>Activate v{sel.version}</button>}
               <button className="btn-ghost" disabled={!dirty} onClick={() => saveVersion(false)}>Save as draft version</button>
               <button className="btn-primary" disabled={!dirty} onClick={() => saveVersion(true)}>Save & activate</button>
+              {key === "score_phase1" && sel && !dirty && <button className="btn-ghost" onClick={() => setRunFor(sel.version)} title="Score ideas with this version without changing live scores, then compare">Trial run with v{sel.version}…</button>}
               {key === "score_phase1" && <button className="btn-ghost" onClick={async () => { const r = await api.post<{ job_id: number }>("/api/pipeline/rescore", {}); setJobId(r.job_id); }}>Re-score all with active</button>}
             </div>}
             <ErrorNote error={err} />{msg && <div className="text-sm text-emerald-700">{msg}</div>}
             {job && <JobProgress job={job} />}
+            {key === "score_phase1" && <p className="text-xs text-muted">To nudge the prompt safely: save a draft version, start a <b>trial run</b> on it, then compare runs and the panel's agreement in <Link className="underline text-brand-700" to="/runs">Scoring runs</Link>. Make the best run live from there.</p>}
           </div>
+          {key === "classify_ideas" && <ThemeEditor readOnly={!admin} />}
           {key === "score_phase1" && <DryRun system={system} template={template} />}
+          {runFor != null && <NewRunModal open version={runFor} onClose={() => setRunFor(null)} onStarted={(r) => { setRunFor(null); nav(`/runs?ids=0,${r.id}`); }} />}
           {(key === "score_phase1" || key === "eval_phase2") && <RubricEditor phase={key === "score_phase1" ? 1 : 2} readOnly={!admin} />}
         </div>
       </div>
@@ -147,6 +155,65 @@ function RubricEditor({ phase, readOnly }: { phase: 1 | 2; readOnly: boolean }) 
         <button className="btn-ghost" onClick={() => setRows([...rows, { key: `criterion_${rows.length + 1}`, name: "New criterion", description: "", weight: 10, active: true }])}>+ Criterion</button>
         <button className="btn-primary" onClick={save}>Save rubric</button></div>}
       <ErrorNote error={err} />{msg && <div className="text-sm text-emerald-700">{msg}</div>}
+    </div>
+  );
+}
+
+interface Theme { name: string; description: string }
+interface Tax { mode: string; categories: Theme[]; default: Theme[]; counts: Record<string, number>; job_id?: number | null }
+
+function ThemeEditor({ readOnly }: { readOnly: boolean }) {
+  const [t, setT] = useState<Tax | null>(null);
+  const [rows, setRows] = useState<Theme[]>([]);
+  const [mode, setMode] = useState("taxonomy");
+  const [err, setErr] = useState<string | null>(null);
+  const [msg, setMsg] = useState("");
+  const [jobId, setJobId] = useState<number | null>(null);
+  const load = useCallback(() => api.get<Tax>("/api/taxonomy").then((r) => { setT(r); setRows(r.categories); setMode(r.mode); }), []);
+  const job = useJob(jobId, () => load());
+  useEffect(() => { load().catch((e) => setErr(e.message)); }, [load]);
+  if (!t) return null;
+  const upd = (i: number, p: Partial<Theme>) => setRows(rows.map((r, j) => (j === i ? { ...r, ...p } : r)));
+  const move = (i: number, d: number) => { const n = [...rows]; const [x] = n.splice(i, 1); n.splice(Math.max(0, Math.min(n.length, i + d)), 0, x); setRows(n); };
+  async function save() {
+    setErr(null); setMsg("");
+    try { const r = await api.put<Tax>("/api/taxonomy", { mode, categories: rows.filter((x) => x.name.trim()), reclassify: true }); setT(r); setRows(r.categories); if (r.job_id) setJobId(r.job_id); setMsg(mode === "taxonomy" ? "Saved. Ideas are being re-classified." : "Saved. Automatic clusters are being recomputed."); }
+    catch (e) { setErr((e as Error).message); }
+  }
+  const total = Object.values(t.counts).reduce((a, b) => a + b, 0);
+  return (
+    <div className="card p-4 space-y-3">
+      <div className="flex justify-between items-start gap-3 flex-wrap">
+        <div><div className="font-semibold">Themes</div>
+          <p className="text-sm text-muted">The broad categories every idea is placed in (shown as <b>Theme</b> in Shortlisting, Dashboard and charts). The description tells the AI what belongs in each theme, so it matters as much as the name. “Other” is added automatically.</p></div>
+        <select className="input !w-auto" value={mode} disabled={readOnly} onChange={(e) => setMode(e.target.value)}>
+          <option value="taxonomy">Classify into these themes (AI)</option>
+          <option value="auto">Automatic clusters from text similarity</option>
+        </select>
+      </div>
+      {mode === "taxonomy" && <>
+        <table className="w-full text-sm"><thead><tr className="text-left text-xs text-muted"><th className="w-14" /><th className="w-[32%]">Theme</th><th>What belongs here (sent to the AI)</th><th className="w-16 text-right">Ideas</th><th className="w-8" /></tr></thead>
+          <tbody>{rows.map((r, i) => (
+            <tr key={i} className="border-t border-line align-top">
+              <td className="py-1.5 whitespace-nowrap text-muted">{!readOnly && <><button className="px-1" onClick={() => move(i, -1)} title="Move up">↑</button><button className="px-1" onClick={() => move(i, 1)} title="Move down">↓</button></>}</td>
+              <td className="py-1.5 pr-2"><input className="input" value={r.name} disabled={readOnly} onChange={(e) => upd(i, { name: e.target.value })} /></td>
+              <td className="py-1.5 pr-2"><textarea className="input !text-xs" rows={2} value={r.description} disabled={readOnly} onChange={(e) => upd(i, { description: e.target.value })} /></td>
+              <td className="py-1.5 text-right tabular-nums">{t.counts[r.name] ? <Link className="text-brand-700 hover:underline" to={`/ideas?f.cluster_label=${encodeURIComponent(r.name)}`}>{t.counts[r.name]}</Link> : <span className="text-muted">0</span>}</td>
+              <td className="py-1.5 text-right">{!readOnly && <button className="btn-ghost !px-1.5" onClick={() => setRows(rows.filter((_, j) => j !== i))}>✕</button>}</td>
+            </tr>))}
+            {["Other", "Unclassified"].filter((k) => t.counts[k]).map((k) => (
+              <tr key={k} className="border-t border-line text-muted"><td /><td className="py-1.5 italic">{k}</td><td className="text-xs">{k === "Other" ? "Ideas the AI could not place in any theme. Many here means a theme is missing." : "Not classified yet (or the theme was removed)."}</td>
+                <td className="text-right tabular-nums"><Link className="text-brand-700 hover:underline" to={`/ideas?f.cluster_label=${k}`}>{t.counts[k]}</Link></td><td /></tr>))}
+          </tbody></table>
+        {!readOnly && <div className="flex gap-2 flex-wrap">
+          <button className="btn-ghost" onClick={() => setRows([...rows, { name: "", description: "" }])}>+ Theme</button>
+          <button className="btn-ghost" onClick={() => setRows(t.default)} title="Replace the list with the built-in themes">Reset to built-in list</button>
+        </div>}
+      </>}
+      {mode === "auto" && <p className="text-sm text-muted">Ideas are grouped by text similarity and each group is named by the AI (cluster_names prompt). Useful for spotting themes you have not thought of; group names change between runs.</p>}
+      {!readOnly && <div className="flex justify-end items-center gap-3"><span className="text-xs text-muted">{total} ideas. Only ideas whose text or theme list changed are re-classified.</span><button className="btn-primary" onClick={save}>Save & re-classify</button></div>}
+      <ErrorNote error={err} />{msg && <div className="text-sm text-emerald-700">{msg}</div>}
+      {job && job.status !== "done" && <JobProgress job={job} />}
     </div>
   );
 }

@@ -19,8 +19,8 @@ from ..config import get_settings
 from ..db import get_db
 from ..llm.base import LLMError
 from ..llm.factory import PROVIDERS, build_provider
-from ..models import (AuditEvent, Criterion, Idea, ImportBatch, Job, LLMUsage, PromptVersion, Review, SavedView,
-                      Transition, User)
+from ..models import (AuditEvent, Criterion, Idea, ImportBatch, Job, LLMUsage, PromptVersion, Review,
+                      ReviewAssignment, SavedView, Transition, User)
 from ..services import cleanup, export, extract, ingest, jobs, panel, phase1, prompts
 from ..services.extract import docling_available
 
@@ -55,12 +55,17 @@ class CommitIn(BaseModel):
     filename: str = ""
     mapping: dict[str, str | None]
     auto_process: bool = True
+    pipeline_steps: list[str] | None = None  # None = full pipeline
 
 
 @router.post("/imports/commit")
 def import_commit(body: CommitIn, db: Session = Depends(get_db), user: User = Depends(require_admin)):
     if "/" in body.token or ".." in body.token:
         raise HTTPException(400, "Bad token")
+    try:
+        steps = phase1.normalize_steps(body.pipeline_steps)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
     path = _upload_dir() / body.token
     if not path.exists():
         raise HTTPException(404, "Upload expired; preview again")
@@ -74,7 +79,7 @@ def import_commit(body: CommitIn, db: Session = Depends(get_db), user: User = De
     job = None
     if body.auto_process:
         ids = list(db.scalars(select(Idea.id).where(Idea.import_batch_id == batch.id)))
-        job = jobs.submit("phase1_process", {"idea_ids": ids}, user.username)
+        job = jobs.submit("phase1_process", {"idea_ids": ids, "steps": steps}, user.username)
     return {"batch_id": batch.id, "rows": batch.rows, "created": batch.created, "updated": batch.updated,
             "issues": batch.issues, "job_id": job.id if job else None}
 
@@ -155,6 +160,33 @@ def delete_all(body: DeleteIn, db: Session = Depends(get_db), user: User = Depen
 class PipelineIn(BaseModel):
     idea_ids: list[int] | None = None
     force: bool = False
+    steps: list[str] | None = None  # phase1 only; None = every step
+    scope: str = "all"  # phase1: all | unscored | errors
+
+
+@router.get("/pipeline/options")
+def pipeline_options(db: Session = Depends(get_db), _: User = Depends(require_admin)):
+    """Steps, presets and how much of each step's output already exists, so admins can skip what is done."""
+    ideas = list(db.scalars(select(Idea).where(Idea.status != "WITHDRAWN")))
+    docs = [a for i in ideas for a in i.attachments if a.phase == 1]
+    readable = [a for a in docs if a.kind not in ("video", "code")]
+    return {
+        "steps": [{"key": k, "label": v} for k, v in phase1.STEPS.items()],
+        "presets": [{"key": k, **v} for k, v in phase1.PRESETS.items()],
+        "scopes": [{"key": k, "label": v} for k, v in phase1.SCOPES.items()],
+        "status": {
+            "ideas": len(ideas),
+            "docs": len(docs), "fetched": sum(a.fetch_status == "ok" for a in docs),
+            "readable_docs": len(readable), "extracted": sum(a.extract_status == "ok" for a in readable),
+            "doc_wikis": sum(bool(a.wiki_md) for a in readable),
+            "idea_wikis": sum(bool(i.idea_wiki) for i in ideas),
+            "scored": sum(i.ai_score is not None for i in ideas),
+            "themed": sum(bool(i.cluster_label) for i in ideas),
+            "similarity": sum(bool(i.similar) for i in ideas),
+            "errors": sum(bool(i.pipeline_error) or any(a.phase == 1 and "failed" in (a.fetch_status, a.extract_status)
+                                                          for a in i.attachments) for i in ideas),
+        },
+    }
 
 
 @router.post("/pipeline/{kind}")
@@ -163,7 +195,15 @@ def run_pipeline(kind: str, body: PipelineIn, user: User = Depends(require_admin
              "phase2": "phase2_evaluate"}
     if kind not in kinds:
         raise HTTPException(404, f"Unknown pipeline {kind}")
-    job = jobs.submit(kinds[kind], body.model_dump(), user.username)
+    if body.scope not in phase1.SCOPES:
+        raise HTTPException(400, f"scope must be one of {', '.join(phase1.SCOPES)}")
+    params = body.model_dump()
+    if kind == "phase1":
+        try:
+            params["steps"] = phase1.normalize_steps(body.steps)
+        except ValueError as e:
+            raise HTTPException(400, str(e)) from e
+    job = jobs.submit(kinds[kind], params, user.username)
     return {"job_id": job.id}
 
 
@@ -377,13 +417,21 @@ def dashboard(db: Session = Depends(get_db), user: User = Depends(get_current_us
     cal = panel.calibration(db, 1)
     reviewer_progress = []
     total_reviewable = sum(1 for i in ideas if i.status not in ("WITHDRAWN",))
+    assigned: dict[int, set[int]] = {}
+    for uid, iid in db.execute(select(ReviewAssignment.user_id, ReviewAssignment.idea_id)
+                               .where(ReviewAssignment.phase == 1)).all():
+        assigned.setdefault(uid, set()).add(iid)
     for uid, u in users.items():
         if u.role not in ("admin", "reviewer"):
             continue
-        done = db.scalar(select(func.count()).select_from(Review).where(Review.user_id == uid, Review.phase == 1,
-                                                                        Review.submitted.is_(True))) or 0
-        reviewer_progress.append({"user": u.username, "name": u.full_name, "submitted": done,
-                                  "total": total_reviewable, **cal.get(uid, {})})
+        mine = set(db.scalars(select(Review.idea_id).where(Review.user_id == uid, Review.phase == 1,
+                                                           Review.submitted.is_(True))))
+        a = assigned.get(uid, set())
+        if u.role == "admin" and not mine and not a:
+            continue
+        reviewer_progress.append({"user": u.username, "name": u.full_name, "submitted": len(mine),
+                                  "total": total_reviewable, "assigned": len(a), "assigned_done": len(a & mine),
+                                  **cal.get(uid, {})})
     usage = db.execute(select(LLMUsage.provider, LLMUsage.model, func.count(), func.sum(LLMUsage.input_tokens),
                               func.sum(LLMUsage.output_tokens), func.sum(case((LLMUsage.ok.is_(False), 1), else_=0)))
                        .group_by(LLMUsage.provider, LLMUsage.model)).all()
@@ -391,7 +439,8 @@ def dashboard(db: Session = Depends(get_db), user: User = Depends(get_current_us
             if i.ai_score is not None and stats.get(i.id, {}).get("panel_avg") is not None]
     return {
         "total": len(ideas), "status": dict(status), "clusters": dict(clusters.most_common()),
-        "score_histogram": [{"bucket": f"{b * 10}-{b * 10 + 9}", "count": c} for b, c in enumerate(bins)],
+        "score_histogram": [{"bucket": f"{b * 10}-{b * 10 + 9 if b < 9 else 100}", "count": c, "lo": b * 10,
+                             "hi": b * 10 + 10 if b < 9 else 100.001} for b, c in enumerate(bins)],
         "score_mean": round(statistics.fmean(scores), 1) if scores else None,
         "shortlist_quota": quota, "cut_score": cut,
         "shortlisted": status.get("SHORTLISTED", 0) + sum(status.get(s, 0) for s in

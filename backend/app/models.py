@@ -99,6 +99,11 @@ class Idea(Base):
     nearest_idea_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     max_similarity: Mapped[float | None] = mapped_column(Float, nullable=True)
     duplicate_flag: Mapped[bool] = mapped_column(Boolean, default=False)
+    # theme classification against the admin's category list (cluster_label holds the primary theme)
+    theme_secondary: Mapped[str] = mapped_column(String(200), default="")
+    theme_confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    theme_reason: Mapped[str] = mapped_column(Text, default="")
+    theme_hash: Mapped[str] = mapped_column(String(64), default="")
     similar: Mapped[list] = mapped_column(JSON, default=list)  # [{id, project_id, title, similarity}]
 
     # ---- phase 2 ----
@@ -169,7 +174,46 @@ class AIAssessment(Base):
     score: Mapped[float | None] = mapped_column(Float, nullable=True)
     result: Mapped[dict] = mapped_column(JSON, default=dict)
     dry_run: Mapped[bool] = mapped_column(Boolean, default=False)
+    run_id: Mapped[int | None] = mapped_column(ForeignKey("scoring_runs.id", ondelete="CASCADE"), nullable=True,
+                                               index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class ScoringRun(Base):
+    """A trial re-score of many ideas with one prompt version, kept side by side with the live scores."""
+    __tablename__ = "scoring_runs"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(120))
+    notes: Mapped[str] = mapped_column(Text, default="")
+    prompt_version: Mapped[int] = mapped_column(Integer)
+    prompt_label: Mapped[str] = mapped_column(String(40), default="")
+    rubric: Mapped[list] = mapped_column(JSON, default=list)  # snapshot [{key, name, weight}]
+    model: Mapped[str] = mapped_column(String(160), default="")
+    idea_ids: Mapped[list | None] = mapped_column(JSON, nullable=True)  # None = all ideas
+    reuse: Mapped[bool] = mapped_column(Boolean, default=True)  # reuse identical earlier results
+    status: Mapped[str] = mapped_column(String(20), default="queued")
+    job_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    scored: Mapped[int] = mapped_column(Integer, default=0)
+    failed: Mapped[int] = mapped_column(Integer, default=0)
+    created_by: Mapped[str] = mapped_column(String(80), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    applied_by: Mapped[str] = mapped_column(String(80), default="")
+
+
+class ReviewAssignment(Base):
+    """An admin asked this reviewer to review this idea."""
+    __tablename__ = "review_assignments"
+    __table_args__ = (UniqueConstraint("idea_id", "user_id", "phase"),)
+    id: Mapped[int] = mapped_column(primary_key=True)
+    idea_id: Mapped[int] = mapped_column(ForeignKey("ideas.id", ondelete="CASCADE"), index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
+    phase: Mapped[int] = mapped_column(Integer, default=1)
+    assigned_by: Mapped[str] = mapped_column(String(80), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+    user: Mapped[User] = relationship()
 
 
 class Review(Base):

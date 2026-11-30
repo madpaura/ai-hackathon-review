@@ -17,6 +17,8 @@ import ImportPage from "./pages/Import";
 import Login from "./pages/Login";
 import Outbox from "./pages/Outbox";
 import PromptStudio from "./pages/PromptStudio";
+import Runs from "./pages/Runs";
+import Insights from "./pages/Insights";
 import PublicSubmit from "./pages/PublicSubmit";
 
 ModuleRegistry.registerModules([AllCommunityModule]);
@@ -42,6 +44,8 @@ createRoot(document.getElementById("root")!).render(
             <Route path="final" element={<FinalRound />} />
             <Route path="compare" element={<Compare />} />
             <Route path="prompts" element={<PromptStudio />} />
+            <Route path="runs" element={<Runs />} />
+            <Route path="insights" element={<Insights />} />
             <Route path="import" element={<ImportPage />} />
             <Route path="outbox" element={<Outbox />} />
             <Route path="admin" element={<Admin />} />

@@ -24,7 +24,7 @@ def test_cancel_running_batch_stops_quickly(client, admin_headers, monkeypatch):
         return None
 
     monkeypatch.setattr(phase1, "process_idea", slow)
-    monkeypatch.setattr(phase1.analytics, "run", lambda: {"ideas": 0})
+    monkeypatch.setattr(phase1.analytics, "run", lambda **kw: {"ideas": 0})
     job = jobs.submit("phase1_process", {"idea_ids": list(range(1, 41))}, "admin")
     _wait(client, H, job.id, ("running",))
     while client.get(f"/api/jobs/{job.id}", headers=H).json()["progress"] < 2:
@@ -44,7 +44,7 @@ def test_cancel_running_batch_stops_quickly(client, admin_headers, monkeypatch):
 def test_cancel_queued_job_never_runs(client, admin_headers, monkeypatch):
     H = admin_headers
     ran = []
-    monkeypatch.setattr(phase1.analytics, "run", lambda: ran.append(1) or {})
+    monkeypatch.setattr(phase1.analytics, "run", lambda **kw: ran.append(1) or {})
     from app.db import SessionLocal
     from app.models import Job
     with SessionLocal() as db:  # create it as queued and cancel before a worker picks it up

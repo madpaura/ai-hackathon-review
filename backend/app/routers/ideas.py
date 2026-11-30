@@ -22,6 +22,7 @@ from ..services import jobs, notify, panel, prompts, vision
 from ..services.ingest import guess_kind, split_attachments
 from ..services.serialize import attachment_summary, blind_for, idea_row
 from ..state import ALLOWED, PHASE1_DECISIONS, PHASE2_STATES, PHASE2_VERDICTS, system_advance, transition
+from .workflow import assignments_by_idea
 
 router = APIRouter(prefix="/api", tags=["ideas"])
 MAX_UPLOAD = 100 * 1024 * 1024
@@ -42,14 +43,22 @@ def list_ideas(phase: int = 1, db: Session = Depends(get_db), user: User = Depen
     blind = blind_for(user, db)
     coi = bool(settings_store.get("coi_enforced", db))
     latest = _latest_notifications(db)
+    assigned = assignments_by_idea(db, phase)
     rows = []
     for i in ideas:
         r = idea_row(i, s1.get(i.id, {}), blind, s2.get(i.id, {}) if phase == 2 else None,
                      conflicted=coi and panel.is_conflicted(user, i))
         n = latest.get(i.id)
         r["email_status"] = f"{n.event.replace('_', ' ').lower()}: {n.status.replace('_', ' ')}" if n else ""
+        _add_assignees(r, assigned.get(i.id, []), user)
         rows.append(r)
     return rows
+
+
+def _add_assignees(row: dict, items: list, user: User) -> None:
+    row["assigned_users"] = sorted(a.user.username for a in items if a.user)
+    row["assigned_to"] = ", ".join(sorted((a.user.full_name or a.user.username) for a in items if a.user))
+    row["assigned_to_me"] = any(a.user_id == user.id for a in items)
 
 
 def _latest_notifications(db: Session) -> dict[int, Notification]:
@@ -66,6 +75,7 @@ def idea_detail(idea_id: int, db: Session = Depends(get_db), user: User = Depend
     s1 = panel.panel_stats(db, 1, user).get(idea.id, {})
     s2 = panel.panel_stats(db, 2, user).get(idea.id, {})
     row = idea_row(idea, s1, blind, s2, conflicted=_coi(user, idea, db))
+    _add_assignees(row, assignments_by_idea(db, 1).get(idea.id, []), user)
     by_id = {i.id: i for i in db.scalars(select(Idea).where(Idea.id.in_([s["id"] for s in idea.similar or []])))}
     row.update({
         "idea_wiki": idea.idea_wiki,
@@ -84,6 +94,9 @@ def idea_detail(idea_id: int, db: Session = Depends(get_db), user: User = Depend
         "criteria": {p: [{"key": c.key, "name": c.name, "weight": c.weight, "description": c.description}
                          for c in prompts.criteria(db, p)] for p in (1, 2)},
         "blind": blind,
+        "assignees": [{"user_id": a.user_id, "username": a.user.username, "name": a.user.full_name,
+                       "assigned_by": a.assigned_by, "created_at": a.created_at.isoformat()}
+                      for a in assignments_by_idea(db, 1).get(idea.id, []) if a.user],
         "submitter_email_resolved": "" if blind else notify.resolve_recipient(idea, notify.get_config(db)),
         "notifications": [] if blind else [
             {"id": n.id, "event": n.event, "status": n.status, "to_email": n.to_email, "error": n.error,

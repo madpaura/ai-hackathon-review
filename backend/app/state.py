@@ -65,5 +65,7 @@ def system_advance(db: Session, idea: Idea, to_state: str, reason: str = "") -> 
     human_states = PHASE1_DECISIONS | PHASE2_STATES | {"WITHDRAWN"}
     if idea.status in human_states and to_state in {"PROCESSING", "AI_SCREENED", "INGESTED"}:
         return
+    if idea.status == "IN_REVIEW" and to_state in {"PROCESSING", "AI_SCREENED", "INGESTED"}:
+        return  # re-running AI on an idea under review must not take it out of review
     if idea.status != to_state:
         transition(db, idea, to_state, None, reason, force=True)

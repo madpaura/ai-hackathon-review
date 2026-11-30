@@ -11,7 +11,7 @@ interface Preview { token: string; filename: string; rows: number; headers: stri
 export default function ImportPage() {
   const [p, setP] = useState<Preview | null>(null);
   const [mapping, setMapping] = useState<Record<string, string | null>>({});
-  const [auto, setAuto] = useState(true);
+  const [after, setAfter] = useState<"full" | "fields" | "none">("full");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [result, setResult] = useState<{ rows: number; created: number; updated: number; job_id: number | null } | null>(null);
@@ -34,7 +34,7 @@ export default function ImportPage() {
   async function commit() {
     if (!p) return;
     setBusy(true); setErr(null);
-    try { setResult(await api.post("/api/imports/commit", { token: p.token, filename: p.filename, mapping, auto_process: auto })); } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
+    try { setResult(await api.post("/api/imports/commit", { token: p.token, filename: p.filename, mapping, auto_process: after !== "none", pipeline_steps: after === "fields" ? ["score", "themes", "similarity"] : null })); } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
   }
   const errors = p?.issues.filter((i) => i.level === "error") ?? [];
   return (
@@ -62,7 +62,12 @@ export default function ImportPage() {
           <div className="overflow-x-auto"><table className="text-xs"><thead><tr>{p.headers.map((h) => <th key={h} className="text-left px-2 py-1 border-b border-line whitespace-nowrap">{h}</th>)}</tr></thead>
             <tbody>{p.sample.map((r, i) => <tr key={i}>{p.headers.map((h) => <td key={h} className="px-2 py-1 border-b border-line max-w-[220px] truncate">{r[h]}</td>)}</tr>)}</tbody></table></div>
           <div className="flex justify-between items-center">
-            <label className="text-sm flex items-center gap-2"><input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} /> Run the AI pipeline right after import (fetch, extract, wiki, score, cluster)</label>
+            <label className="text-sm flex items-center gap-2">After import:
+              <select className="input !w-auto" value={after} onChange={(e) => setAfter(e.target.value as typeof after)}>
+                <option value="full">Run the full AI pipeline (documents, wikis, scores, themes)</option>
+                <option value="fields">Score from the form fields only (skip documents and wikis)</option>
+                <option value="none">Don't run AI now (run it later from Shortlisting → Run AI pipeline…)</option>
+              </select></label>
             <button className="btn-primary" disabled={busy || errors.length > 0} onClick={commit}>Import {p.rows} ideas</button>
           </div>
         </div>

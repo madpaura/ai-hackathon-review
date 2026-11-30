@@ -55,6 +55,8 @@ def idea_row(idea: Idea, stats: dict, blind: bool, p2stats: dict | None = None, 
         "p2_ai_score": idea.p2_ai_score, "p2_rank": idea.p2_rank,
         "repo_url": idea.repo_url, "video_url": idea.video_url,
         "conflicted": conflicted,
+        "theme_secondary": idea.theme_secondary, "theme_confidence": idea.theme_confidence,
+        "theme_reason": idea.theme_reason,
         "updated_at": idea.updated_at.isoformat() if idea.updated_at else None,
     })
     for k, v in (idea.ai_scores or {}).items():

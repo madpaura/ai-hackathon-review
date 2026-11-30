@@ -56,7 +56,10 @@ export default function IdeaDetail() {
         <div className="flex flex-wrap items-start gap-4">
           <div className="flex-1 min-w-[300px]">
             <div className="flex items-center gap-2 text-xs text-muted mb-1">
-              <span className="font-mono">{d.project_id}</span>·<span>{d.cluster_label}</span>
+              <span className="font-mono">{d.project_id}</span>·
+              <Link to={`/ideas?f.cluster_label=${encodeURIComponent(d.cluster_label || "")}`} className="hover:underline" title={(d.theme_reason as string) || "Theme"}>{d.cluster_label}</Link>
+              {d.theme_secondary ? <span title="Second theme">+ {d.theme_secondary as string}</span> : null}
+              {typeof d.theme_confidence === "number" && d.theme_confidence < 0.5 && <span className="chip bg-amber-50 text-amber-800" title={(d.theme_reason as string) || ""}>theme uncertain</span>}
               {d.duplicate_flag && <span className="chip bg-orange-100 text-orange-800">possible duplicate of “{d.nearest_title}”</span>}
               {d.conflicted && <span className="chip bg-slate-200 text-slate-700">Conflict of interest: you are on this team</span>}
             </div>
@@ -67,12 +70,13 @@ export default function IdeaDetail() {
               {d.tags.map((t) => <span key={t} className="chip bg-brand-50 text-brand-700">#{t}</span>)}
               <TagEditor idea={d} onSaved={load} />
             </div>
+            <Assignees d={d} onChange={load} />
           </div>
           <div className="grid grid-cols-2 gap-x-6 gap-y-2 text-sm min-w-[300px]">
             <Metric label="AI score" value={<ScoreBar value={d.ai_score} />} />
             <Metric label="Panel avg" value={<ScoreBar value={d.panel_avg} />} />
             <Metric label="Rank" value={d.rank_overall ? `#${d.rank_overall} (${d.percentile}th pct)` : "–"} />
-            <Metric label="Rank in cluster" value={d.rank_in_cluster ? `#${d.rank_in_cluster} of ${d.cluster_size}` : "–"} />
+            <Metric label="Rank in theme" value={d.rank_in_cluster ? `#${d.rank_in_cluster} of ${d.cluster_size}` : "–"} />
             <Metric label="Reviews" value={`${d.reviews_count ?? 0} · ✓${d.accept} ✗${d.reject} ⏸${d.hold}`} />
             <Metric label="AI confidence" value={d.ai_confidence != null ? `${Math.round(d.ai_confidence * 100)}%` : "–"} />
             {d.p2_ai_score != null && <Metric label="Final AI score" value={<ScoreBar value={d.p2_ai_score} />} />}
@@ -126,6 +130,46 @@ export default function IdeaDetail() {
 
 function Metric({ label, value }: { label: string; value: React.ReactNode }) {
   return <div><div className="text-xs text-muted">{label}</div><div className="font-medium">{value}</div></div>;
+}
+
+interface Assignee { user_id: number; username: string; name: string; assigned_by: string; created_at: string }
+
+function Assignees({ d, onChange }: { d: Detail; onChange: () => void }) {
+  const { user } = useAuth();
+  const [users, setUsers] = useState<{ id: number; username: string; full_name: string; role: string; active: boolean }[]>([]);
+  const [adding, setAdding] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const list = (d.assignees as Assignee[] | undefined) ?? [];
+  const admin = isAdmin(user);
+  if (!list.length && !admin) return null;
+  async function add(uid: number) {
+    setErr(null);
+    try {
+      const r = await api.post<{ created: number; conflicts: number }>("/api/assignments", { idea_ids: [d.id], user_ids: [uid], mode: "each" });
+      if (r.conflicts) setErr("That reviewer has a conflict of interest with this idea.");
+      setAdding(false); onChange();
+    } catch (e) { setErr((e as Error).message); }
+  }
+  async function remove(uid: number) {
+    try { await api.post("/api/assignments/remove", { idea_ids: [d.id], user_ids: [uid] }); onChange(); } catch (e) { setErr((e as Error).message); }
+  }
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 mt-2 text-xs">
+      <span className="text-muted">Assigned to:</span>
+      {list.length === 0 && <span className="text-muted italic">nobody</span>}
+      {list.map((a) => (
+        <span key={a.user_id} className={`chip ${a.user_id === user?.id ? "bg-brand-600 text-white" : "bg-slate-100 text-slate-700"}`} title={`by ${a.assigned_by}, ${fmtDate(a.created_at)}`}>
+          {a.name || a.username}{admin && <button className="ml-1 opacity-70 hover:opacity-100" onClick={() => remove(a.user_id)} title="Unassign">×</button>}
+        </span>))}
+      {admin && (adding
+        ? <select className="input !py-0.5 !text-xs !w-44" autoFocus defaultValue="" onBlur={() => setAdding(false)} onChange={(e) => e.target.value && add(Number(e.target.value))}>
+            <option value="">Choose reviewer…</option>
+            {users.filter((u) => u.active && (u.role === "reviewer" || u.role === "admin") && !list.some((a) => a.user_id === u.id)).map((u) => <option key={u.id} value={u.id}>{u.full_name || u.username}</option>)}
+          </select>
+        : <button className="text-brand-700 underline" onClick={() => { setAdding(true); if (!users.length) api.get<typeof users>("/api/users").then(setUsers); }}>+ assign</button>)}
+      {err && <span className="text-rose-700">{err}</span>}
+    </div>
+  );
 }
 
 function TagEditor({ idea, onSaved }: { idea: Detail; onSaved: () => void }) {

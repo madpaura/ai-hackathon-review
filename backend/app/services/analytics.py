@@ -13,7 +13,7 @@ from ..db import SessionLocal
 from ..llm.base import LLMError
 from ..llm.factory import embedding_provider, get_llm
 from ..models import Idea
-from . import prompts
+from . import prompts, taxonomy
 
 log = logging.getLogger(__name__)
 
@@ -106,8 +106,12 @@ def name_clusters(ideas: list[Idea], labels: np.ndarray) -> dict[int, str]:
     return {cid: names.get(cid) or f"Cluster {cid + 1}" for cid in groups}
 
 
-def run() -> dict:
-    """Recompute embeddings, clusters, similarity, ranks and outliers for all active ideas."""
+def run(force_themes: bool = False, themes: bool = True, similarity: bool = True) -> dict:
+    """Recompute themes/clusters, similarity, ranks and outliers for all active ideas.
+
+    themes=False keeps every idea's current theme; similarity=False keeps the current similar-ideas and
+    duplicate flags (and skips embeddings). Ranking always runs: it is cheap and makes no AI calls.
+    """
     dup_threshold = float(settings_store.get("duplicate_threshold") or 0.85)
     top_pct = float(settings_store.get("tier_top_pct") or 20)
     bottom_pct = float(settings_store.get("tier_bottom_pct") or 20)
@@ -116,35 +120,50 @@ def run() -> dict:
         n = len(ideas)
         if n == 0:
             return {"ideas": 0}
-        X = _normalize(embed_all(ideas))
-        labels = cluster(X)
-        names = name_clusters(ideas, labels)
-        sizes = {int(c): int((labels == c).sum()) for c in set(labels.tolist())}
-        S = X @ X.T
-        np.fill_diagonal(S, -1)
-        for idx, idea in enumerate(ideas):
-            cid = int(labels[idx])
-            idea.cluster_id, idea.cluster_label, idea.cluster_size = cid, names[cid], sizes[cid]
-            order = np.argsort(-S[idx])[:5] if n > 1 else []
-            idea.similar = [{"id": ideas[j].id, "project_id": ideas[j].project_id, "title": ideas[j].title,
-                             "similarity": round(float(S[idx, j]), 3)} for j in order]
-            if n > 1:
-                j = int(order[0])
-                idea.nearest_idea_id, idea.max_similarity = ideas[j].id, round(float(S[idx, j]), 3)
-            else:
-                idea.nearest_idea_id, idea.max_similarity = None, None
-        # Duplicates: absolute threshold (calibrated for semantic embeddings) OR, for any embedding type,
-        # a mutual-nearest pair whose similarity is a clear outlier among all nearest-neighbour similarities.
-        nn = S.max(axis=1) if n > 1 else np.zeros(n)
-        nn_mean, nn_sd = (float(nn.mean()), float(nn.std())) if n > 2 else (1.0, 0.0)
-        for idx, idea in enumerate(ideas):
-            if n < 2:
-                idea.duplicate_flag = False
-                continue
-            j = int(np.argmax(S[idx]))
-            mutual = int(np.argmax(S[j])) == idx
-            outlier = nn_sd > 0 and nn[idx] >= nn_mean + 2 * nn_sd and nn[idx] >= 0.3
-            idea.duplicate_flag = bool(nn[idx] >= dup_threshold or (mutual and outlier))
+        use_themes = taxonomy.enabled(db)
+        need_vectors = similarity or (themes and not use_themes)
+        X = _normalize(embed_all(ideas)) if need_vectors else None
+        theme_stats = None
+        if themes and use_themes:
+            db.commit()  # keep embeddings; classification writes through its own sessions
+            theme_stats = taxonomy.classify(force=force_themes)
+            db.expire_all()
+        elif themes:
+            labels = cluster(X)
+            names = name_clusters(ideas, labels)
+            for idx, i in enumerate(ideas):
+                i.cluster_id, i.cluster_label = int(labels[idx]), names[int(labels[idx])]
+                i.theme_secondary, i.theme_confidence, i.theme_reason, i.theme_hash = "", None, "", ""
+        # theme sizes from whatever labels the ideas now carry
+        size_of: dict[str, int] = {}
+        for i in ideas:
+            size_of[i.cluster_label or ""] = size_of.get(i.cluster_label or "", 0) + 1
+        for i in ideas:
+            i.cluster_size = size_of[i.cluster_label or ""]
+        if similarity:
+            S = X @ X.T
+            np.fill_diagonal(S, -1)
+            for idx, idea in enumerate(ideas):
+                order = np.argsort(-S[idx])[:5] if n > 1 else []
+                idea.similar = [{"id": ideas[j].id, "project_id": ideas[j].project_id, "title": ideas[j].title,
+                                 "similarity": round(float(S[idx, j]), 3)} for j in order]
+                if n > 1:
+                    j = int(order[0])
+                    idea.nearest_idea_id, idea.max_similarity = ideas[j].id, round(float(S[idx, j]), 3)
+                else:
+                    idea.nearest_idea_id, idea.max_similarity = None, None
+            # Duplicates: absolute threshold (calibrated for semantic embeddings) OR, for any embedding type,
+            # a mutual-nearest pair whose similarity is a clear outlier among all nearest-neighbour similarities.
+            nn = S.max(axis=1) if n > 1 else np.zeros(n)
+            nn_mean, nn_sd = (float(nn.mean()), float(nn.std())) if n > 2 else (1.0, 0.0)
+            for idx, idea in enumerate(ideas):
+                if n < 2:
+                    idea.duplicate_flag = False
+                    continue
+                j = int(np.argmax(S[idx]))
+                mutual = int(np.argmax(S[j])) == idx
+                outlier = nn_sd > 0 and nn[idx] >= nn_mean + 2 * nn_sd and nn[idx] >= 0.3
+                idea.duplicate_flag = bool(nn[idx] >= dup_threshold or (mutual and outlier))
 
         scored = [i for i in ideas if i.ai_score is not None]
         vals = [i.ai_score for i in scored]
@@ -179,4 +198,7 @@ def run() -> dict:
             for r, i in enumerate(members, 1):  # already sorted by score
                 i.rank_in_cluster = r
         db.commit()
-        return {"ideas": n, "scored": m, "clusters": len(sizes), "duplicates": sum(i.duplicate_flag for i in ideas)}
+        out = {"ideas": n, "scored": m, "clusters": len(size_of), "duplicates": sum(i.duplicate_flag for i in ideas)}
+        if theme_stats is not None:
+            out["themes"] = theme_stats
+        return out

@@ -82,14 +82,14 @@ export function ErrorNote({ error }: { error: string | null }) {
   return <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800">{error}</div>;
 }
 
-export function Stat({ label, value, hint, tone }: { label: string; value: ReactNode; hint?: string; tone?: string }) {
-  return (
-    <div className="card px-4 py-3">
-      <div className="text-xs font-medium text-muted">{label}</div>
-      <div className={`text-2xl font-semibold tabular-nums ${tone || ""}`}>{value}</div>
-      {hint && <div className="text-xs text-muted mt-0.5">{hint}</div>}
-    </div>
-  );
+export function Stat({ label, value, hint, tone, onClick }: { label: string; value: ReactNode; hint?: string; tone?: string; onClick?: () => void }) {
+  const body = <>
+    <div className="text-xs font-medium text-muted">{label}</div>
+    <div className={`text-2xl font-semibold tabular-nums ${tone || ""}`}>{value}</div>
+    {hint && <div className="text-xs text-muted mt-0.5">{hint}</div>}
+  </>;
+  if (!onClick) return <div className="card px-4 py-3">{body}</div>;
+  return <button className="card px-4 py-3 text-left hover:border-brand-300 hover:shadow-sm transition" onClick={onClick} title={`Show these ideas in Shortlisting`}>{body}</button>;
 }
 
 /** Polls a job until it finishes. */

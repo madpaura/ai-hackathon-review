@@ -2,35 +2,26 @@ import type { ColDef, ColGroupDef, GridApi, GridReadyEvent, ICellRendererParams,
 import { themeQuartz } from "ag-grid-community";
 import { AgGridReact } from "ag-grid-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { canReview, isAdmin, useAuth } from "../auth";
+import { AssignModal } from "../components/AssignModal";
+import { PipelineDialog } from "../components/PipelineDialog";
 import { DeleteConfirm, deletedMessage, type DeleteResult } from "../components/DeleteConfirm";
 import { ColumnChooser, ViewManager, type ColumnPreset } from "../components/GridViews";
 import { ErrorNote, JobProgress, Modal, RecBadge, ScoreBar, StatusBadge, TierBadge, useJob } from "../components/ui";
+import { applyFilters, describe, parseFilters, QUICK, type RowFilter } from "../filters";
 import type { Criterion, IdeaRow } from "../types";
 
 const theme = themeQuartz.withParams({ fontSize: 13, headerFontSize: 12, rowHeight: 38, headerHeight: 36, accentColor: "#2952d9", borderColor: "#e2e8f0" });
 
-const QUICK: { key: string; label: string; test: (r: IdeaRow) => boolean }[] = [
-  { key: "all", label: "All", test: () => true },
-  { key: "top", label: "Top tier", test: (r) => r.tier === "Top" },
-  { key: "bottom", label: "Bottom tier", test: (r) => r.tier === "Bottom" },
-  { key: "outliers", label: "Outliers", test: (r) => !!r.outlier_flag },
-  { key: "dupes", label: "Possible duplicates", test: (r) => r.duplicate_flag },
-  { key: "flags", label: "Red flags", test: (r) => r.red_flags_count > 0 },
-  { key: "unreviewed", label: "Not reviewed by me", test: (r) => !r.my_submitted && !r.conflicted },
-  { key: "disagree", label: "AI vs panel gap ≥15", test: (r) => r.ai_human_gap != null && Math.abs(r.ai_human_gap) >= 15 },
-  { key: "docs", label: "Docs failed", test: (r) => r.docs_failed > 0 || !!r.pipeline_error },
-  { key: "undecided", label: "Undecided", test: (r) => !r.final_decision },
-];
 
 const DECISIONS = ["SHORTLISTED", "ON_HOLD", "REJECTED", "IN_REVIEW"];
 
 // Always visible so every row stays identifiable.
 const LOCKED = ["rank_overall", "project_id", "title"];
 const ESSENTIAL = ["status", "cluster_label", "ai_score", "tier", "ai_recommendation", "red_flags_count", "panel_avg",
-  "reviews_count", "my_score", "final_decision"];
+  "reviews_count", "assigned_to", "my_score", "final_decision"];
 
 function presets(critKeys: string[]): ColumnPreset[] {
   return [
@@ -39,7 +30,7 @@ function presets(critKeys: string[]): ColumnPreset[] {
       cols: ["status", "cluster_label", "ai_score", "tier", "percentile", "rank_change", "rank_in_cluster", "ai_recommendation", "ai_confidence",
         "z_score", "outlier_flag", "max_similarity", "nearest_title", "red_flags_count", "docs_ok", ...critKeys.map((k) => `score_${k}`)] },
     { key: "panel", label: "Panel & decisions", hint: "Reviews, disagreement, votes, decisions and emails",
-      cols: ["status", "ai_score", "tier", "panel_avg", "reviews_count", "panel_stdev", "ai_human_gap", "votes", "my_score",
+      cols: ["status", "ai_score", "tier", "panel_avg", "reviews_count", "assigned_to", "panel_stdev", "ai_human_gap", "votes", "my_score",
         "my_recommendation", "final_decision", "decision_reason", "email_status", "tags"] },
     { key: "submission", label: "Submission", hint: "What the team submitted",
       cols: ["status", "employee_name", "team", "team_name", "team_members", "problem_statement", "impact", "category", "keywords", "docs_ok"] },
@@ -52,7 +43,18 @@ export default function Ideas() {
   const nav = useNavigate();
   const [rows, setRows] = useState<IdeaRow[]>([]);
   const [crits, setCrits] = useState<Criterion[]>([]);
-  const [quick, setQuick] = useState("all");
+  const [sp, setSp] = useSearchParams();
+  const urlFilters = useMemo(() => parseFilters(sp), [sp]);
+  const [quick, setQuickState] = useState(() => (QUICK.some((q) => q.key === sp.get("quick")) ? sp.get("quick")! : "all"));
+  useEffect(() => { const q = sp.get("quick"); if (q && QUICK.some((x) => x.key === q)) setQuickState(q); }, [sp]);
+  const setQuick = useCallback((q: string) => {
+    setQuickState(q);
+    setSp((prev) => { const n = new URLSearchParams(prev); if (q === "all") n.delete("quick"); else n.set("quick", q); return n; }, { replace: true });
+  }, [setSp]);
+  const removeFilter = (f: RowFilter) => setSp((prev) => { const n = new URLSearchParams(prev); n.delete(`${f.kind === "eq" ? "f" : "r"}.${f.field}`); return n; }, { replace: true });
+  const clearFilters = () => setSp(new URLSearchParams(), { replace: true });
+  const [assignOpen, setAssignOpen] = useState(false);
+  const [pipeline, setPipeline] = useState<{ ids?: number[] } | null>(null);
   const [search, setSearch] = useState("");
   const [gridApi, setGridApi] = useState<GridApi<IdeaRow> | null>(null);
   const [selected, setSelected] = useState<IdeaRow[]>([]);
@@ -77,7 +79,8 @@ export default function Ideas() {
   const viewPresets = useMemo(() => presets(critKeys), [critKeys]);
   const job = useJob(jobId, () => load());
 
-  const filtered = useMemo(() => rows.filter(QUICK.find((q) => q.key === quick)!.test), [rows, quick]);
+  const base = useMemo(() => applyFilters(rows, urlFilters), [rows, urlFilters]);
+  const filtered = useMemo(() => base.filter((QUICK.find((q) => q.key === quick) ?? QUICK[0]).test), [base, quick]);
 
   const columnDefs = useMemo<(ColDef<IdeaRow> | ColGroupDef<IdeaRow>)[]>(() => [
     {
@@ -95,7 +98,9 @@ export default function Ideas() {
           ),
         },
         { field: "status", initialWidth: 140, cellRenderer: (p: ICellRendererParams<IdeaRow>) => <StatusBadge status={p.value} /> },
-        { field: "cluster_label", headerName: "Cluster", initialWidth: 180 },
+        { field: "cluster_label", headerName: "Theme", initialWidth: 220, tooltipValueGetter: (p) => (p.data?.theme_reason as string) || "" },
+        { field: "theme_secondary", headerName: "Second theme", initialWidth: 180, initialHide: true },
+        { field: "theme_confidence", headerName: "Theme conf.", initialWidth: 100, initialHide: true, valueFormatter: (p) => (p.value != null ? `${Math.round(p.value * 100)}%` : "") },
         { field: "ai_category", headerName: "AI Category", initialWidth: 160, initialHide: true },
         { field: "tags", initialWidth: 140, valueFormatter: (p) => (p.value || []).join(", ") },
       ],
@@ -122,6 +127,8 @@ export default function Ideas() {
       headerName: "Panel", children: [
         { field: "panel_avg", headerName: "Panel avg", initialWidth: 120, cellRenderer: (p: ICellRendererParams<IdeaRow>) => <ScoreBar value={p.value} width={50} /> },
         { field: "reviews_count", headerName: "# Rev.", initialWidth: 80 },
+        { field: "assigned_to", headerName: "Assigned to", initialWidth: 170, tooltipField: "assigned_to",
+          cellClass: (p) => (p.data?.assigned_to_me && !p.data?.my_submitted ? "font-semibold text-brand-700" : "") },
         { field: "panel_stdev", headerName: "Spread", initialWidth: 85 },
         { field: "ai_human_gap", headerName: "Panel−AI", initialWidth: 95, cellClass: (p) => (p.value != null && Math.abs(p.value) >= 15 ? "text-orange-700 font-semibold" : "") },
         { colId: "votes", headerName: "Votes", initialWidth: 110, valueGetter: (p) => (p.data ? `✓${p.data.accept} ✗${p.data.reject} ⏸${p.data.hold}` : "") },
@@ -171,21 +178,22 @@ export default function Ideas() {
   }
 
   const rowClass = (p: RowClassParams<IdeaRow>) => (p.data?.final_decision === "REJECTED" ? "opacity-60" : "");
-  const counts = useMemo(() => Object.fromEntries(QUICK.map((q) => [q.key, rows.filter(q.test).length])), [rows]);
+  const counts = useMemo(() => Object.fromEntries(QUICK.map((q) => [q.key, base.filter(q.test).length])), [base]);
+  const quickShown = QUICK.filter((q) => q.key === "all" || q.key === quick || counts[q.key] > 0 || !["assigned", "assigned_todo", "unassigned", "shortlisted"].includes(q.key));
 
   return (
     <div className="flex flex-col h-full p-5 gap-3">
       <div className="flex items-end justify-between gap-3 flex-wrap">
         <div>
           <h1 className="text-xl font-semibold">Shortlisting</h1>
-          <p className="text-sm text-muted">{rows.length} ideas · sort, filter and open any idea to review. Pick columns with <b>Columns</b> and keep layouts as views.</p>
+          <p className="text-sm text-muted">{filtered.length === rows.length ? `${rows.length} ideas` : `${filtered.length} of ${rows.length} ideas`} · sort, filter and open any idea to review. Pick columns with <b>Columns</b> and keep layouts as views.</p>
         </div>
         <div className="flex gap-2 flex-wrap">
           <input className="input w-56" placeholder="Search all columns…" value={search} onChange={(e) => setSearch(e.target.value)} />
           <button className="btn-ghost" onClick={() => api.download("/api/export/ideas.xlsx", "hackathon_review.xlsx")}>Export XLSX</button>
           {isAdmin(user) && <>
             <button className="btn-ghost" onClick={() => runPipeline("rescore")} title="Re-score all ideas with the active prompt & rubric">Re-score all</button>
-            <button className="btn-primary" onClick={() => runPipeline("phase1")} title="Fetch, extract, wiki, score and cluster everything">Run AI pipeline</button>
+            <button className="btn-primary" onClick={() => setPipeline({})} title="Choose which steps to run: full pipeline, or skip straight to scoring on existing data">Run AI pipeline…</button>
           </>}
         </div>
       </div>
@@ -199,7 +207,7 @@ export default function Ideas() {
 
       <div className="flex items-center justify-between gap-2 flex-wrap">
       <div className="flex gap-1.5 flex-wrap">
-        {QUICK.map((q) => (
+        {quickShown.map((q) => (
           <button key={q.key} onClick={() => setQuick(q.key)}
             className={`chip border px-2.5 py-1 ${quick === q.key ? "bg-brand-600 text-white border-brand-600" : "bg-white border-line text-slate-700 hover:bg-slate-50"}`}>
             {q.label} <span className="ml-1 opacity-70">{counts[q.key]}</span>
@@ -214,14 +222,26 @@ export default function Ideas() {
         )}
       </div>
 
+      {urlFilters.length > 0 && (
+        <div className="flex items-center gap-1.5 flex-wrap text-sm">
+          <span className="text-muted">Showing ideas where</span>
+          {urlFilters.map((f) => (
+            <span key={`${f.kind}.${f.field}`} className="chip bg-brand-50 border border-brand-200 text-brand-800 px-2 py-0.5">
+              {describe(f)}<button className="ml-1.5 text-brand-500 hover:text-brand-800" title="Remove this filter" onClick={() => removeFilter(f)}>×</button>
+            </span>))}
+          <button className="text-xs underline text-muted ml-1" onClick={clearFilters}>clear all</button>
+        </div>
+      )}
+
       {selected.length > 0 && (
         <div className="card px-3 py-2 flex items-center gap-2 text-sm flex-wrap">
           <b>{selected.length} selected</b>
           <button className="btn-ghost" onClick={() => nav(`/compare?ids=${selected.slice(0, 4).map((s) => s.id).join(",")}`)} disabled={selected.length < 2}>Compare</button>
           {canReview(user) && <button className="btn-ghost" onClick={() => setBulk({ action: "tag", value: "", reason: "" })}>Tag</button>}
           {isAdmin(user) && <>
+            <button className="btn-ghost" onClick={() => setAssignOpen(true)}>Assign reviewers…</button>
             <button className="btn-ghost" onClick={() => setBulk({ action: "transition", value: "SHORTLISTED", reason: "" })}>Set decision</button>
-            <button className="btn-ghost" onClick={() => runPipeline("phase1", selected.map((s) => s.id))}>Re-process selected</button>
+            <button className="btn-ghost" onClick={() => setPipeline({ ids: selected.map((s) => s.id) })}>Run AI on selected…</button>
             {canDelete && <button className="btn-ghost !text-rose-700" onClick={() => setConfirmDelete(true)}>Delete…</button>}
           </>}
           <button className="btn-ghost" onClick={() => gridApi?.deselectAll()}>Clear</button>
@@ -247,6 +267,11 @@ export default function Ideas() {
           animateRows
         />
       </div>
+
+      <PipelineDialog open={!!pipeline} ideaIds={pipeline?.ids} onClose={() => setPipeline(null)} onStarted={(id) => { setPipeline(null); setJobId(id); }} />
+
+      <AssignModal open={assignOpen} ideas={selected} onClose={() => setAssignOpen(false)}
+        onDone={(m) => { setInfo(m); setAssignOpen(false); load(); }} />
 
       <DeleteConfirm open={confirmDelete} title={`Delete ${selected.length} selected idea${selected.length === 1 ? "" : "s"}`}
         count={selected.length} phrase={`DELETE ${selected.length}`} onClose={() => setConfirmDelete(false)}

@@ -41,3 +41,6 @@ body { background: var(--color-canvas); color: var(--color-ink); font-size: 14px
 .prose-wiki pre { @apply bg-slate-50 border border-line rounded p-2 overflow-auto text-xs; }
 
 .ag-theme-review { --ag-font-size: 13px; }
+
+/* Threshold lines sit on top of bars; let clicks reach the bar underneath. */
+.recharts-reference-line { pointer-events: none; }

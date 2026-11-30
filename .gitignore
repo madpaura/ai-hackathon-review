@@ -6,3 +6,7 @@ frontend/dist/
 samples/out/
 __pycache__/
 *.pyc
+
+# editor swap files (may contain secrets, e.g. .env.swp)
+*.swp
+*.swo

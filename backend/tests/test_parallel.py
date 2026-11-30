@@ -77,7 +77,7 @@ def test_job_follows_limit_and_picks_up_change_while_running(client, limits, mon
         return None
 
     monkeypatch.setattr(phase1, "process_idea", work)
-    monkeypatch.setattr(phase1.analytics, "run", lambda: {})
+    monkeypatch.setattr(phase1.analytics, "run", lambda **kw: {})
     job = jobs.submit("phase1_process", {"idea_ids": list(range(1, 31))}, "admin")
     time.sleep(1.0)
     assert peak.peak == 2, "must not exceed the configured number of ideas"
@@ -176,10 +176,10 @@ def test_documents_of_one_idea_run_in_parallel(client, admin_headers, limits, mo
     peak = _Peak()
     real = phase1.process_attachment
 
-    def spy(att_id, llm, force=False):
+    def spy(att_id, llm, force=False, steps=phase1.PER_IDEA):
         with peak:
             time.sleep(0.2)
-            return real(att_id, llm, force)
+            return real(att_id, llm, force, steps)
 
     monkeypatch.setattr(phase1, "process_attachment", spy)
     assert phase1.process_idea(iid, force=True) is None
