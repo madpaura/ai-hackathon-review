@@ -139,6 +139,15 @@ Reviewers see a **Visual evidence** gallery on each idea (thumbnails, intent, zo
 | **Delete** ideas, imports, attachments, scoring runs, others' saved views | ✓ | | |
 | **Settings**: AI models & connections, parallelism, extraction, app settings, SMTP & templates, final-round setup, users | ✓ | | |
 
+## Backup and restore (Admin → Backups)
+
+- **Back up now**: database only, or database + files (attachments, extracted images, final-round uploads, cloned repos). Runs as a job with a log; the result is one `.tar.gz` in `data/backups/`.
+- **Automatic backups**: every 24 hours by default, keeping the last 7 (both adjustable; 0 hours switches them off). The first check happens 10 minutes after start-up. Set `HRS_BACKUP_SCHEDULER=false` to disable the background checker entirely.
+- **Restore** (type `RESTORE`): the current state is saved first as a *before-restore* safety backup, so a restore can be undone. Refused while AI jobs run. The archive is checked (safe paths, database integrity, this app's tables) before anything is replaced; the schema is upgraded afterwards, so older backups restore into newer versions.
+- **Download / Upload** move backups between servers. Stored file paths are re-pointed if the data folder differs. Saved secrets (SMTP password, AI API keys, team link tokens) are encrypted with `HRS_SECRET_KEY`: use the same key on the new server, or re-enter them after restoring.
+- The automatic snapshots taken before deleting ideas are listed too and can be restored (database only).
+- Backups live next to the data they protect: also copy `data/backups/` (or downloads) off the server. Built-in backups cover SQLite; with Postgres use the database server's backups.
+
 ## Running the AI pipeline on existing data
 
 **Shortlisting → Run AI pipeline…** (or select ideas → **Run AI on selected…**) lets you pick the steps:

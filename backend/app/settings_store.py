@@ -38,6 +38,10 @@ RUNTIME_KEYS: dict[str, Any] = {
     "vision_model": "",              # blank = provider default
     "image_min_px": 80,
     "image_max_per_doc": 25,
+    # ---- automatic backups (Admin > Backups) ----
+    "auto_backup_hours": 24,        # 0 = off
+    "auto_backup_keep": 7,          # automatic backups kept; older ones are removed
+    "auto_backup_files": True,      # include attachments & uploads, not just the database
     # ---- parallelism (see app/concurrency.py); None = env default ----
     "parallel_ideas": None, "parallel_docs": None, "llm_max_concurrent": None,
     "vision_max_concurrent": None, "extract_max_concurrent": None, "parallel_eval": None,

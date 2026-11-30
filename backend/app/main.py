@@ -13,7 +13,7 @@ from .llm import connections
 from .config import get_settings
 from .db import Base, SessionLocal, engine
 from .models import User
-from .routers import admin, auth, final_round, ideas, llm, notifications, workflow
+from .routers import admin, backups, auth, final_round, ideas, llm, notifications, workflow
 from .services import jobs, notify, phase1, phase2, prompts  # noqa: F401 — modules register jobs
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -57,6 +57,8 @@ def init_db() -> None:
 async def lifespan(_: FastAPI):
     init_db()
     jobs.recover_on_startup()
+    from .services import backup
+    backup.start_scheduler()
     yield
 
 
@@ -69,6 +71,7 @@ app.include_router(admin.router)
 app.include_router(notifications.router)
 app.include_router(llm.router)
 app.include_router(workflow.router)
+app.include_router(backups.router)
 app.include_router(final_round.admin)
 app.include_router(final_round.public)
 

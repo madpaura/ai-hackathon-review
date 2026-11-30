@@ -54,6 +54,8 @@ class Settings(BaseSettings):
     # Development aid: allow admins to permanently delete imported ideas (and everything linked to them).
     # Keep false on servers holding real submissions.
     allow_idea_delete: bool = False
+    # Automatic backups (Admin > Backups sets how often); false switches the background checker off entirely
+    backup_scheduler: bool = True
     worker_threads: int = 4
 
     @property
