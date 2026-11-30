@@ -19,7 +19,7 @@ from ..config import get_settings
 from ..db import get_db
 from ..llm.base import LLMError
 from ..llm.factory import PROVIDERS, build_provider
-from ..models import (AuditEvent, Criterion, Idea, ImportBatch, Job, LLMUsage, PromptVersion, Review,
+from ..models import (AuditEvent, Criterion, Idea, ImportBatch, Job, JobLog, LLMUsage, PromptVersion, Review,
                       ReviewAssignment, SavedView, Transition, User)
 from ..services import cleanup, export, extract, ingest, jobs, panel, phase1, prompts
 from ..services.extract import docling_available
@@ -35,7 +35,7 @@ def _upload_dir() -> Path:
 
 
 @router.post("/imports/preview")
-async def import_preview(file: UploadFile = File(...), _: User = Depends(require_admin)):
+async def import_preview(file: UploadFile = File(...), _: User = Depends(require_reviewer)):
     suffix = Path(file.filename or "").suffix.lower()
     if suffix not in (".xlsx", ".xlsm", ".xls", ".csv"):
         raise HTTPException(400, "Upload an .xlsx or .csv file")
@@ -59,7 +59,7 @@ class CommitIn(BaseModel):
 
 
 @router.post("/imports/commit")
-def import_commit(body: CommitIn, db: Session = Depends(get_db), user: User = Depends(require_admin)):
+def import_commit(body: CommitIn, db: Session = Depends(get_db), user: User = Depends(require_reviewer)):
     if "/" in body.token or ".." in body.token:
         raise HTTPException(400, "Bad token")
     try:
@@ -95,8 +95,10 @@ def list_imports(db: Session = Depends(get_db), _: User = Depends(get_current_us
 
 # ---------------- removing ideas (development iterations) ----------------
 @router.get("/data/status")
-def data_status(db: Session = Depends(get_db), _: User = Depends(require_admin)):
-    return {"delete_allowed": cleanup.allowed(), "ideas": db.scalar(select(func.count()).select_from(Idea)) or 0}
+def data_status(db: Session = Depends(get_db), user: User = Depends(require_reviewer)):
+    # deleting stays admin-only, so only admins are told it is available
+    return {"delete_allowed": cleanup.allowed() and user.role == "admin",
+            "ideas": db.scalar(select(func.count()).select_from(Idea)) or 0}
 
 
 class DeleteIn(BaseModel):
@@ -165,7 +167,7 @@ class PipelineIn(BaseModel):
 
 
 @router.get("/pipeline/options")
-def pipeline_options(db: Session = Depends(get_db), _: User = Depends(require_admin)):
+def pipeline_options(db: Session = Depends(get_db), _: User = Depends(require_reviewer)):
     """Steps, presets and how much of each step's output already exists, so admins can skip what is done."""
     ideas = list(db.scalars(select(Idea).where(Idea.status != "WITHDRAWN")))
     docs = [a for i in ideas for a in i.attachments if a.phase == 1]
@@ -190,7 +192,7 @@ def pipeline_options(db: Session = Depends(get_db), _: User = Depends(require_ad
 
 
 @router.post("/pipeline/{kind}")
-def run_pipeline(kind: str, body: PipelineIn, user: User = Depends(require_admin)):
+def run_pipeline(kind: str, body: PipelineIn, user: User = Depends(require_reviewer)):
     kinds = {"phase1": "phase1_process", "rescore": "phase1_rescore", "analytics": "analytics",
              "phase2": "phase2_evaluate"}
     if kind not in kinds:
@@ -215,7 +217,27 @@ def job_out(j: Job) -> dict:
 
 @router.get("/jobs")
 def list_jobs(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
-    return [job_out(j) for j in db.scalars(select(Job).order_by(Job.id.desc()).limit(30))]
+    rows = list(db.scalars(select(Job).order_by(Job.id.desc()).limit(30)))
+    counts: dict[int, dict[str, int]] = {}
+    for jid, level, n in db.execute(select(JobLog.job_id, JobLog.level, func.count())
+                                    .where(JobLog.job_id.in_([j.id for j in rows])).group_by(JobLog.job_id, JobLog.level)):
+        counts.setdefault(jid, {})[level] = n
+    return [{**job_out(j), "log_counts": counts.get(j.id, {})} for j in rows]
+
+
+@router.get("/jobs/{job_id}/logs")
+def job_logs(job_id: int, after: int = 0, level: str = "all", limit: int = 1000,
+             db: Session = Depends(get_db), _: User = Depends(require_reviewer)):
+    """Log lines of a job after line id `after` (for live tailing). level: all | warning (warnings + errors) | error."""
+    if not db.get(Job, job_id):
+        raise HTTPException(404, "Job not found")
+    q = select(JobLog).where(JobLog.job_id == job_id, JobLog.id > after)
+    if level == "warning":
+        q = q.where(JobLog.level.in_(["warning", "error"]))
+    elif level == "error":
+        q = q.where(JobLog.level == "error")
+    rows = list(db.scalars(q.order_by(JobLog.id).limit(max(1, min(limit, 5000)))))
+    return [{"id": r.id, "ts": r.ts.isoformat(), "level": r.level, "message": r.message} for r in rows]
 
 
 @router.get("/jobs/{job_id}")
@@ -227,7 +249,7 @@ def get_job(job_id: int, db: Session = Depends(get_db), _: User = Depends(get_cu
 
 
 @router.post("/jobs/{job_id}/cancel")
-def cancel_job(job_id: int, db: Session = Depends(get_db), _: User = Depends(require_admin)):
+def cancel_job(job_id: int, db: Session = Depends(get_db), _: User = Depends(require_reviewer)):
     j = db.get(Job, job_id)
     if j and j.status in ("queued", "running"):
         j.status = "cancelling"
@@ -260,7 +282,7 @@ class PromptIn(BaseModel):
 
 
 @router.post("/prompts/{key}/versions")
-def new_prompt_version(key: str, body: PromptIn, db: Session = Depends(get_db), user: User = Depends(require_admin)):
+def new_prompt_version(key: str, body: PromptIn, db: Session = Depends(get_db), user: User = Depends(require_reviewer)):
     try:
         pv = prompts.create_version(db, key, body.system, body.template, body.notes, user.username, body.activate)
     except ValueError as e:
@@ -269,7 +291,7 @@ def new_prompt_version(key: str, body: PromptIn, db: Session = Depends(get_db), 
 
 
 @router.post("/prompts/{key}/activate/{version}")
-def activate_prompt(key: str, version: int, db: Session = Depends(get_db), user: User = Depends(require_admin)):
+def activate_prompt(key: str, version: int, db: Session = Depends(get_db), user: User = Depends(require_reviewer)):
     prompts.get_version(db, key, version)
     prompts.set_active(db, key, version, user.username)
     return {"ok": True}
@@ -305,7 +327,7 @@ def get_rubric(phase: int, db: Session = Depends(get_db), _: User = Depends(get_
 
 
 @router.put("/rubric/{phase}")
-def put_rubric(phase: int, body: list[CriterionIn], db: Session = Depends(get_db), user: User = Depends(require_admin)):
+def put_rubric(phase: int, body: list[CriterionIn], db: Session = Depends(get_db), user: User = Depends(require_reviewer)):
     if phase not in (1, 2):
         raise HTTPException(400, "phase must be 1 or 2")
     if not any(c.active and c.weight > 0 for c in body):

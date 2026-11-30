@@ -140,8 +140,8 @@ def test_admin_preview_is_read_only(client, admin_headers):
     row = next(x for x in client.get("/api/final-round/links", headers=H).json()["links"] if x["idea_id"] == idea["id"])
     assert row["has_link"] and row["access_count"] == 0
 
-    # admin-only
-    client.post("/api/users", json={"username": "prev_rev", "password": "secret123", "role": "reviewer"}, headers=H)
+    # reviewers and admins only
+    client.post("/api/users", json={"username": "prev_rev", "password": "secret123", "role": "viewer"}, headers=H)
     tok = client.post("/api/auth/login", data={"username": "prev_rev", "password": "secret123"}).json()["access_token"]
     assert client.get(f"/api/final-round/preview/{idea['id']}", headers={"Authorization": f"Bearer {tok}"}).status_code == 403
     assert client.get(f"/api/final-round/preview/{idea['id']}").status_code == 401

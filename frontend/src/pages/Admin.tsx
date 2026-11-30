@@ -3,6 +3,7 @@ import { useSearchParams } from "react-router-dom";
 import AIModels from "./AIModels";
 import FinalRoundSetup from "./FinalRoundSetup";
 import { api } from "../api";
+import { JobLog } from "../components/JobLog";
 import { ErrorNote, JobProgress, Modal, fmtDate } from "../components/ui";
 import type { Job, User } from "../types";
 
@@ -313,22 +314,46 @@ function Users() {
   );
 }
 
+/** Jobs page for reviewers and admins (the Admin page itself is admin-only). */
+export function JobsPage() {
+  return (
+    <div className="p-5 space-y-4 max-w-[1200px]">
+      <div><h1 className="text-xl font-semibold">Jobs</h1>
+        <p className="text-sm text-muted">Background AI work: progress, logs and cancel.</p></div>
+      <Jobs />
+    </div>
+  );
+}
+
 function Jobs() {
-  const [jobs, setJobs] = useState<Job[]>([]);
-  const load = useCallback(() => { api.get<Job[]>("/api/jobs").then(setJobs); }, []);
+  const [jobs, setJobs] = useState<(Job & { log_counts?: Record<string, number> })[]>([]);
+  const [sp, setSp] = useSearchParams();
+  const openId = Number(sp.get("job")) || null;
+  const toggle = (id: number) => setSp((prev) => { const n = new URLSearchParams(prev); if (openId === id) n.delete("job"); else n.set("job", String(id)); return n; }, { replace: true });
+  const load = useCallback(() => { api.get<typeof jobs>("/api/jobs").then(setJobs); }, []);
   useEffect(() => { load(); const t = setInterval(load, 3000); return () => clearInterval(t); }, [load]);
   return (
     <div className="space-y-3">
       <div className="flex gap-2"><button className="btn-ghost" onClick={async () => { await api.post("/api/pipeline/analytics", {}); load(); }}>Recompute clusters & ranks</button>
         <button className="btn-ghost" onClick={async () => { await api.post("/api/pipeline/phase1", { force: true }); load(); }}>Force full re-process</button></div>
-      {jobs.map((j) => (
-        <div key={j.id} className="space-y-1">
-          <JobProgress job={j} />
-          <div className="text-xs text-muted flex gap-3 px-1">#{j.id} · {j.created_by} · {fmtDate(j.created_at)}
-            {["queued", "running"].includes(j.status) && <button className="text-rose-700 underline" onClick={async () => { await api.post(`/api/jobs/${j.id}/cancel`); load(); }}>Cancel</button>}
-            {j.status === "done" && <span className="truncate">{JSON.stringify(j.result).slice(0, 200)}</span>}</div>
-        </div>
-      ))}
+      {jobs.map((j) => {
+        const c = j.log_counts ?? {};
+        const total = (c.info ?? 0) + (c.warning ?? 0) + (c.error ?? 0);
+        const active = ["queued", "running", "cancelling"].includes(j.status);
+        return (
+          <div key={j.id} className="space-y-1">
+            <JobProgress job={j} />
+            <div className="text-xs text-muted flex flex-wrap items-center gap-3 px-1">
+              <span>#{j.id} · {j.created_by} · {fmtDate(j.created_at)}{j.finished_at ? ` → ${fmtDate(j.finished_at)}` : ""}</span>
+              <button className={`underline ${openId === j.id ? "text-brand-700 font-medium" : ""}`} onClick={() => toggle(j.id)}>
+                {openId === j.id ? "Hide log" : "Show log"}{total ? ` (${total} lines` : ""}{c.warning ? `, ${c.warning} warning${c.warning === 1 ? "" : "s"}` : ""}{c.error ? `, ${c.error} error${c.error === 1 ? "" : "s"}` : ""}{total ? ")" : ""}
+              </button>
+              {j.status === "done" && <span className="truncate max-w-[600px]" title={JSON.stringify(j.result)}>{JSON.stringify(j.result).slice(0, 160)}</span>}
+            </div>
+            {openId === j.id && <JobLog jobId={j.id} active={active} />}
+          </div>
+        );
+      })}
     </div>
   );
 }

@@ -126,6 +126,19 @@ Then:
 
 Reviewers see a **Visual evidence** gallery on each idea (thumbnails, intent, zoom with full analysis) and an *Images* tab per document. The mock provider only produces placeholder descriptions. Use Anthropic, OpenAI/Azure, or an Ollama vision model for real analysis.
 
+## Who can do what
+
+| | Admin | Reviewer | Viewer |
+|---|---|---|---|
+| Read ideas, wikis, scores, charts | ✓ | ✓ | ✓ |
+| Review, comment, tag | ✓ | ✓ | |
+| Import; run / cancel AI pipeline; job logs | ✓ | ✓ | |
+| Prompt Studio (prompts, rubric, themes); scoring runs incl. *Make live* | ✓ | ✓ | |
+| Assign reviewers; record decisions and verdicts | ✓ | ✓ | |
+| Email Outbox (generate, edit, send); final-round links, invites, uploads | ✓ | ✓ | |
+| **Delete** ideas, imports, attachments, scoring runs, others' saved views | ✓ | | |
+| **Settings**: AI models & connections, parallelism, extraction, app settings, SMTP & templates, final-round setup, users | ✓ | | |
+
 ## Running the AI pipeline on existing data
 
 **Shortlisting → Run AI pipeline…** (or select ideas → **Run AI on selected…**) lets you pick the steps:

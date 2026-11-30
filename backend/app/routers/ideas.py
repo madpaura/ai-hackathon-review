@@ -118,8 +118,8 @@ def patch_idea(idea_id: int, body: IdeaPatch, db: Session = Depends(get_db), use
     if body.tags is not None:
         idea.tags = sorted({t.strip() for t in body.tags if t.strip()})
     if body.submitter_email is not None:
-        if user.role != "admin":
-            raise HTTPException(403, "Only admins can change the submitter email")
+        if user.role not in ("admin", "reviewer"):
+            raise HTTPException(403, "Only reviewers and admins can change the submitter email")
         email = body.submitter_email.strip()
         if email and not notify.EMAIL_RE.match(email):
             raise HTTPException(400, "Invalid email address")
@@ -162,7 +162,7 @@ def _maybe_autosend(db: Session, notes: list[Notification | None], user: User) -
 
 
 @router.post("/ideas/{idea_id}/transition")
-def do_transition(idea_id: int, body: TransitionIn, db: Session = Depends(get_db), user: User = Depends(require_admin)):
+def do_transition(idea_id: int, body: TransitionIn, db: Session = Depends(get_db), user: User = Depends(require_reviewer)):
     idea = get_idea(db, idea_id)
     note = _apply_transition(db, idea, body.to, body.reason, user)
     db.commit()
@@ -182,8 +182,7 @@ class BulkIn(BaseModel):
 
 @router.post("/ideas/bulk")
 def bulk(body: BulkIn, db: Session = Depends(get_db), user: User = Depends(require_reviewer)):
-    if body.action == "transition" and user.role != "admin":
-        raise HTTPException(403, "Only admins can change status")
+    # require_reviewer already excludes viewers; reviewers may record decisions too
     done, errors, notes = 0, {}, []
     for iid in body.ids:
         idea = db.get(Idea, iid)
@@ -445,7 +444,7 @@ def add_comment(idea_id: int, body: CommentIn, db: Session = Depends(get_db), us
 @router.post("/ideas/{idea_id}/final")
 async def final_submission(idea_id: int, video_url: str = Form(""), repo_url: str = Form(""),
                            notes: str = Form(""), files: list[UploadFile] = File(default=[]),
-                           db: Session = Depends(get_db), user: User = Depends(require_admin)):
+                           db: Session = Depends(get_db), user: User = Depends(require_reviewer)):
     idea = get_idea(db, idea_id)
     if idea.status not in PHASE2_STATES:
         raise HTTPException(409, "Only shortlisted ideas can receive a final submission")

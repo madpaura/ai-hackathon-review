@@ -1,5 +1,5 @@
 import { NavLink, Outlet } from "react-router-dom";
-import { isAdmin, useAuth } from "../auth";
+import { canReview, isAdmin, useAuth } from "../auth";
 
 const NAV = [
   { to: "/", label: "Dashboard", icon: "◧", end: true },
@@ -9,8 +9,9 @@ const NAV = [
   { to: "/compare", label: "Compare", icon: "⇆" },
   { to: "/prompts", label: "Prompt Studio", icon: "✎" },
   { to: "/runs", label: "Scoring Runs", icon: "⟳" },
-  { to: "/outbox", label: "Email Outbox", icon: "✉", admin: true },
-  { to: "/import", label: "Import", icon: "⇪", admin: true },
+  { to: "/outbox", label: "Email Outbox", icon: "✉", ops: true },
+  { to: "/import", label: "Import", icon: "⇪", ops: true },
+  { to: "/jobs", label: "Jobs", icon: "≡", ops: true },
   { to: "/admin", label: "Admin", icon: "⚙", admin: true },
   { to: "/audit", label: "Audit Log", icon: "⏱" },
 ];
@@ -25,7 +26,7 @@ export default function Layout() {
           <div className="text-xs text-muted">AI-assisted panel workspace</div>
         </div>
         <nav className="flex-1 p-2 space-y-0.5">
-          {NAV.filter((n) => !n.admin || isAdmin(user)).map((n) => (
+          {NAV.filter((n) => ("admin" in n && n.admin ? isAdmin(user) : "ops" in n && n.ops ? canReview(user) : true)).map((n) => (
             <NavLink key={n.to} to={n.to} end={n.end}
               className={({ isActive }) => `flex items-center gap-2.5 rounded-lg px-3 py-2 text-sm ${isActive ? "bg-brand-50 text-brand-700 font-semibold" : "text-slate-600 hover:bg-slate-50"}`}>
               <span className="w-4 text-center opacity-70">{n.icon}</span>

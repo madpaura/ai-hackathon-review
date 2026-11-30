@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api";
+import { isAdmin, useAuth } from "../auth";
 import { DeleteConfirm, deletedMessage, type DeleteResult } from "../components/DeleteConfirm";
 import { ErrorNote, JobProgress, fmtDate, useJob } from "../components/ui";
 
@@ -9,6 +10,7 @@ interface Batch { id: number; filename: string; rows: number; created: number; u
 interface Preview { token: string; filename: string; rows: number; headers: string[]; mapping: Record<string, string | null>; fields: Record<string, string>; unmapped_headers: string[]; sample: Record<string, string>[]; issues: { level: string; row: number | null; message: string }[] }
 
 export default function ImportPage() {
+  const { user } = useAuth();
   const [p, setP] = useState<Preview | null>(null);
   const [mapping, setMapping] = useState<Record<string, string | null>>({});
   const [after, setAfter] = useState<"full" | "fields" | "none">("full");
@@ -95,7 +97,7 @@ export default function ImportPage() {
         {info && <div className="text-sm text-emerald-700">{info}</div>}
       </div>
 
-      {status && (
+      {status && isAdmin(user) && (
         <div className={`card p-4 space-y-2 ${status.delete_allowed ? "border-rose-200" : ""}`}>
           <div className="font-semibold text-rose-700">Danger zone: start a fresh iteration</div>
           {status.delete_allowed ? <>

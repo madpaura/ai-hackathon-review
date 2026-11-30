@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { CartesianGrid, Legend, Line, LineChart, ReferenceLine, ResponsiveContainer, Scatter, ScatterChart, Tooltip, XAxis, YAxis, ZAxis } from "recharts";
 import { api } from "../api";
-import { isAdmin, useAuth } from "../auth";
+import { canReview, isAdmin, useAuth } from "../auth";
 import { PALETTE } from "../components/charts";
 import { ErrorNote, JobProgress, Modal, RecBadge, Spinner, fmtDate, useJob } from "../components/ui";
 import type { PromptGroup } from "../types";
@@ -23,7 +23,8 @@ const fx = (v: number | null | undefined, d = 2) => (v == null ? "–" : v.toFix
 
 export default function Runs() {
   const { user } = useAuth();
-  const admin = isAdmin(user);
+  const admin = canReview(user);  // run, compare and make live
+  const canDelete = isAdmin(user);
   const [runs, setRuns] = useState<Run[] | null>(null);
   const [sp, setSp] = useSearchParams();
   const sel = useMemo(() => (sp.get("ids") ?? "0").split(",").filter(Boolean).map(Number), [sp]);
@@ -84,7 +85,7 @@ export default function Runs() {
                 <td className="text-xs text-muted pt-2.5">{fmtDate(r.created_at)} · {r.created_by}</td>
                 <td className="text-right whitespace-nowrap pr-2 pt-1.5">
                   {admin && r.status === "done" && !r.applied_at && <button className="btn-ghost !text-xs" onClick={() => apply(r)} title="Copy this run's scores to the live ideas and activate its prompt version">Make live</button>}
-                  {admin && r.status !== "running" && r.status !== "queued" && <button className="btn-ghost !text-xs !text-rose-700" onClick={() => remove(r)}>Delete</button>}
+                  {canDelete && r.status !== "running" && r.status !== "queued" && <button className="btn-ghost !text-xs !text-rose-700" onClick={() => remove(r)}>Delete</button>}
                 </td>
               </tr>))}
             {runs.length === 0 && <tr><td colSpan={8} className="p-4 text-sm text-muted">No runs yet. {admin ? "Start one with + New run, or from Prompt Studio after editing the scoring prompt." : ""}</td></tr>}

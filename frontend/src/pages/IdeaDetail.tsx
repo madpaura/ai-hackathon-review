@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { PolarAngleAxis, PolarGrid, PolarRadiusAxis, Radar, RadarChart, ResponsiveContainer, Tooltip } from "recharts";
 import { api } from "../api";
-import { canReview, isAdmin, useAuth } from "../auth";
+import { canReview, useAuth } from "../auth";
 import { AuthImage, ErrorNote, Markdown, Modal, RecBadge, RelevanceBadge, ScoreBar, Spinner, StatusBadge, TierBadge, fmtDate } from "../components/ui";
 import type { AttachmentSummary, Criterion, CritScore, IdeaDetail as Detail, ImageAsset, Review } from "../types";
 
@@ -83,7 +83,7 @@ export default function IdeaDetail() {
             {d.final_decision && <Metric label="Decision" value={<span title={d.decision_reason}>{d.final_decision}</span>} />}
           </div>
         </div>
-        {isAdmin(user) && d.allowed_transitions.length > 0 && (
+        {canReview(user) && d.allowed_transitions.length > 0 && (
           <div className="flex flex-wrap gap-2 mt-4 pt-4 border-t border-line items-center">
             <span className="text-xs font-semibold text-muted uppercase mr-1">Move to</span>
             {d.allowed_transitions.filter((s) => !["PROCESSING", "INGESTED", "AI_SCREENED"].includes(s)).map((s) => (
@@ -140,7 +140,7 @@ function Assignees({ d, onChange }: { d: Detail; onChange: () => void }) {
   const [adding, setAdding] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const list = (d.assignees as Assignee[] | undefined) ?? [];
-  const admin = isAdmin(user);
+  const admin = canReview(user);  // reviewers manage assignments too
   if (!list.length && !admin) return null;
   async function add(uid: number) {
     setErr(null);
@@ -197,7 +197,7 @@ function EmailField({ d }: { d: Detail }) {
   if (!editing) return (
     <div><div className="label">Email</div>
       <div className="text-sm">{d.submitter_email || (derived ? <span>{d.submitter_email_resolved} <span className="text-xs text-muted">(from address pattern)</span></span> : <span className="text-amber-700">not set</span>)}
-        {isAdmin(user) && <button className="ml-2 text-xs text-brand-700 underline" onClick={() => setEditing(true)}>edit</button>}</div></div>
+        {canReview(user) && <button className="ml-2 text-xs text-brand-700 underline" onClick={() => setEditing(true)}>edit</button>}</div></div>
   );
   return (
     <div><div className="label">Email</div>
@@ -605,10 +605,10 @@ function FinalPanel({ d, onChange }: { d: Detail; onChange: () => void }) {
   }
   return (
     <div className="space-y-4">
-      {isAdmin(user) && <FinalSubmissionForm d={d} onDone={onChange} />}
+      {canReview(user) && <FinalSubmissionForm d={d} onDone={onChange} />}
       <div className="card p-4">
         <div className="flex items-center justify-between"><div className="label">Final artifacts ({p2.length})</div>
-          {isAdmin(user) && <button className="btn-primary" disabled={busy || !p2.length} onClick={evaluate}>{busy ? "Starting…" : "Run evaluator agent"}</button>}</div>
+          {canReview(user) && <button className="btn-primary" disabled={busy || !p2.length} onClick={evaluate}>{busy ? "Starting…" : "Run evaluator agent"}</button>}</div>
         {p2.map((a) => <AttachmentRow key={a.id} a={a} ideaId={d.id} onOpen={() => {}} onChange={onChange} />)}
         {d.video_url && <p className="text-sm mt-2">Demo video: <a className="text-brand-700 underline" href={d.video_url} target="_blank" rel="noreferrer">{d.video_url}</a></p>}
         {d.repo_url && <p className="text-sm">Repository: <span className="font-mono text-xs">{d.repo_url}</span></p>}

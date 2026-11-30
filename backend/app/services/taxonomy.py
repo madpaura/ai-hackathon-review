@@ -19,7 +19,7 @@ from ..db import SessionLocal
 from ..llm.base import LLMError
 from ..llm.factory import get_llm
 from ..models import Idea
-from . import prompts
+from . import jobs, prompts
 
 log = logging.getLogger(__name__)
 BATCH = 12
@@ -192,11 +192,18 @@ def classify(force: bool = False, progress=None) -> dict:
 
     if batches:
         workers = max(1, min(len(batches), concurrency.value("llm_max_concurrent")))
+        jobs.job_log(f"Themes: classifying {len(todo)} idea(s) in {len(batches)} batch(es) with {pv.label}; "
+                     f"{len(hashes) - len(todo)} unchanged")
         with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="classify") as pool:
-            for r in pool.map(run, batches):
+            for r in pool.map(jobs.carry(run), batches):
                 results.update(r)
                 if progress:
                     progress(len(results), len(todo))
+    if todo and not results and errors:
+        # Nothing could be classified (provider down, out of credits, bad model...): fail loudly and leave
+        # every idea's current theme alone rather than relabelling them all "Unclassified".
+        raise LLMError(f"Theme classification failed for all {len(todo)} ideas; themes left unchanged. "
+                       f"First error: {errors[0]}")
     with SessionLocal() as db:
         names = [c["name"] for c in tax]
         index = {n: k for k, n in enumerate(names + [OTHER])}

@@ -13,7 +13,7 @@ from ..db import SessionLocal
 from ..llm.base import LLMError
 from ..llm.factory import embedding_provider, get_llm
 from ..models import Idea
-from . import prompts, taxonomy
+from . import jobs, prompts, taxonomy
 
 log = logging.getLogger(__name__)
 
@@ -60,6 +60,13 @@ def embed_all(ideas: list[Idea]) -> np.ndarray:
         except (LLMError, NotImplementedError) as e:
             log.warning("embedding provider %s failed (%s); using local TF-IDF", provider_name, e)
     return _local_embeddings(texts)
+
+
+def _embedding_source() -> str:
+    try:
+        return embedding_provider()[1]
+    except LLMError:
+        return "local TF-IDF"
 
 
 def _normalize(X: np.ndarray) -> np.ndarray:
@@ -123,14 +130,22 @@ def run(force_themes: bool = False, themes: bool = True, similarity: bool = True
         use_themes = taxonomy.enabled(db)
         need_vectors = similarity or (themes and not use_themes)
         X = _normalize(embed_all(ideas)) if need_vectors else None
+        if need_vectors:
+            jobs.job_log(f"Embeddings for {n} ideas via {_embedding_source()}")
         theme_stats = None
         if themes and use_themes:
             db.commit()  # keep embeddings; classification writes through its own sessions
             theme_stats = taxonomy.classify(force=force_themes)
             db.expire_all()
+            jobs.job_log(f"Themes: {theme_stats['classified']} classified, {theme_stats['unchanged']} unchanged"
+                         + (f", {theme_stats['failed']} failed" if theme_stats["failed"] else ""),
+                         "warning" if theme_stats["failed"] else "info")
+            for e in theme_stats["errors"]:
+                jobs.job_log(f"Themes: {e}", "warning")
         elif themes:
             labels = cluster(X)
             names = name_clusters(ideas, labels)
+            jobs.job_log(f"Automatic clustering: {len(set(labels.tolist()))} clusters")
             for idx, i in enumerate(ideas):
                 i.cluster_id, i.cluster_label = int(labels[idx]), names[int(labels[idx])]
                 i.theme_secondary, i.theme_confidence, i.theme_reason, i.theme_hash = "", None, "", ""
@@ -164,6 +179,8 @@ def run(force_themes: bool = False, themes: bool = True, similarity: bool = True
                 mutual = int(np.argmax(S[j])) == idx
                 outlier = nn_sd > 0 and nn[idx] >= nn_mean + 2 * nn_sd and nn[idx] >= 0.3
                 idea.duplicate_flag = bool(nn[idx] >= dup_threshold or (mutual and outlier))
+            jobs.job_log(f"Similarity: {sum(i.duplicate_flag for i in ideas)} possible duplicate(s) "
+                         f"(threshold {dup_threshold})")
 
         scored = [i for i in ideas if i.ai_score is not None]
         vals = [i.ai_score for i in scored]
@@ -198,6 +215,8 @@ def run(force_themes: bool = False, themes: bool = True, similarity: bool = True
             for r, i in enumerate(members, 1):  # already sorted by score
                 i.rank_in_cluster = r
         db.commit()
+        jobs.job_log(f"Ranking: {m} scored ideas ranked; {sum(1 for i in ideas if i.tier == 'Top')} top tier, "
+                     f"{sum(1 for i in ideas if i.outlier_flag)} outlier(s)")
         out = {"ideas": n, "scored": m, "clusters": len(size_of), "duplicates": sum(i.duplicate_flag for i in ideas)}
         if theme_stats is not None:
             out["themes"] = theme_stats

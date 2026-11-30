@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..auth import get_current_user, require_admin
+from ..auth import get_current_user, require_admin, require_reviewer
 from ..db import get_db
 from ..deps import get_idea
 from ..models import AuditEvent, Idea, Notification, User
@@ -18,7 +18,7 @@ router = APIRouter(prefix="/api", tags=["email"])
 
 
 @router.get("/email/config")
-def get_config(db: Session = Depends(get_db), _: User = Depends(require_admin)):
+def get_config(db: Session = Depends(get_db), _: User = Depends(require_reviewer)):
     return {"config": notify.public_config(db), "events": list(notify.ALL_EVENTS),
             "placeholders": notify.PLACEHOLDERS}
 
@@ -32,7 +32,7 @@ def put_config(body: dict, db: Session = Depends(get_db), user: User = Depends(r
 
 
 @router.get("/email/templates")
-def get_templates(db: Session = Depends(get_db), _: User = Depends(require_admin)):
+def get_templates(db: Session = Depends(get_db), _: User = Depends(require_reviewer)):
     return notify.get_templates(db)
 
 
@@ -74,7 +74,7 @@ class PreviewIn(BaseModel):
 
 
 @router.post("/email/preview")
-def preview(body: PreviewIn, db: Session = Depends(get_db), _: User = Depends(require_admin)):
+def preview(body: PreviewIn, db: Session = Depends(get_db), _: User = Depends(require_reviewer)):
     if body.event not in notify.ALL_EVENTS:
         raise HTTPException(400, "Unknown event")
     idea = get_idea(db, body.idea_id)
@@ -111,7 +111,7 @@ class NoteEdit(BaseModel):
 
 
 @router.patch("/notifications/{note_id}")
-def edit_notification(note_id: int, body: NoteEdit, db: Session = Depends(get_db), user: User = Depends(require_admin)):
+def edit_notification(note_id: int, body: NoteEdit, db: Session = Depends(get_db), user: User = Depends(require_reviewer)):
     n = db.get(Notification, note_id)
     if not n:
         raise HTTPException(404, "Not found")
@@ -144,13 +144,13 @@ class IdsIn(BaseModel):
 
 
 @router.post("/notifications/send")
-def send(body: IdsIn, user: User = Depends(require_admin)):
+def send(body: IdsIn, user: User = Depends(require_reviewer)):
     job = jobs.submit("email_send", {"ids": body.ids}, user.username)
     return {"job_id": job.id}
 
 
 @router.post("/notifications/cancel")
-def cancel(body: IdsIn, db: Session = Depends(get_db), user: User = Depends(require_admin)):
+def cancel(body: IdsIn, db: Session = Depends(get_db), user: User = Depends(require_reviewer)):
     n = 0
     for note in db.scalars(select(Notification).where(Notification.id.in_(body.ids),
                                                       Notification.status.in_(notify.UNSENT))):
@@ -166,7 +166,7 @@ class GenerateIn(BaseModel):
 
 
 @router.post("/notifications/generate")
-def generate(body: GenerateIn, db: Session = Depends(get_db), user: User = Depends(require_admin)):
+def generate(body: GenerateIn, db: Session = Depends(get_db), user: User = Depends(require_reviewer)):
     """Queue emails for ideas that already have a decision but no pending/sent email for it."""
     q = select(Idea)
     if body.idea_ids:

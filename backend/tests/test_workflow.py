@@ -93,8 +93,11 @@ def test_assignments_spread_each_coi_and_remove(client, admin_headers, ideas):
     u2, _ = _login(client, H, "asg2")
     u3, _ = _login(client, H, "asg3", employee_id=owner["employee_id"])  # conflicted on `owner`
 
-    # reviewers cannot assign
-    assert client.post("/api/assignments", json={"idea_ids": ids, "user_ids": [u1]}, headers=H1).status_code == 403
+    # viewers cannot assign (reviewers can: see test_permissions)
+    client.post("/api/users", json={"username": "asgview", "password": "secret123", "role": "viewer"}, headers=H)
+    vt = client.post("/api/auth/login", data={"username": "asgview", "password": "secret123"}).json()["access_token"]
+    assert client.post("/api/assignments", json={"idea_ids": ids, "user_ids": [u1]},
+                       headers={"Authorization": f"Bearer {vt}"}).status_code == 403
 
     r = client.post("/api/assignments", json={"idea_ids": ids, "user_ids": [u1, u2, u3], "mode": "spread",
                                               "per_idea": 2, "replace": True}, headers=H).json()
@@ -212,3 +215,19 @@ def test_runs_compare_and_apply(client, admin_headers, ideas):
         assert client.delete(f"/api/runs/{rid}", headers=H).status_code == 200
     assert client.get("/api/runs", headers=H).json() == [] or all(
         x["id"] not in (base["id"], trial["id"]) for x in client.get("/api/runs", headers=H).json())
+
+
+def test_theme_classification_total_failure_keeps_labels(client, admin_headers, ideas, monkeypatch):
+    """Provider down / out of credits: the job fails with the reason and existing themes stay."""
+    from app.llm.base import LLMError
+    from app.services import taxonomy
+
+    def boom(*a, **k):
+        raise LLMError("ollama API error: Error code: 402 - Add usage credits")
+    H = admin_headers
+    before = {r["id"]: r["cluster_label"] for r in client.get("/api/ideas", headers=H).json()}
+    monkeypatch.setattr(taxonomy, "_classify_batch", boom)
+    job = jobs.run_inline("phase1_process", {"steps": ["themes"], "force": True})
+    assert job.status == "failed" and "402" in job.error and "left unchanged" in job.error
+    after = {r["id"]: r["cluster_label"] for r in client.get("/api/ideas", headers=H).json()}
+    assert after == before

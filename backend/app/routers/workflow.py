@@ -9,7 +9,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from .. import settings_store
-from ..auth import get_current_user, require_admin
+from ..auth import get_current_user, require_admin, require_reviewer
 from ..db import get_db
 from ..models import AuditEvent, Idea, Review, ReviewAssignment, ScoringRun, User
 from ..services import jobs, panel, runs, taxonomy
@@ -38,7 +38,7 @@ def _reviewers(db: Session, ids: list[int]) -> list[User]:
 
 
 @router.post("/assignments")
-def assign(body: AssignIn, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+def assign(body: AssignIn, db: Session = Depends(get_db), admin: User = Depends(require_reviewer)):
     if body.mode not in ("each", "spread"):
         raise HTTPException(400, "mode must be 'each' or 'spread'")
     users = _reviewers(db, body.user_ids)
@@ -90,7 +90,7 @@ class UnassignIn(BaseModel):
 
 
 @router.post("/assignments/remove")
-def unassign(body: UnassignIn, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+def unassign(body: UnassignIn, db: Session = Depends(get_db), admin: User = Depends(require_reviewer)):
     q = delete(ReviewAssignment).where(ReviewAssignment.idea_id.in_(body.idea_ids), ReviewAssignment.phase == body.phase)
     if body.user_ids:
         q = q.where(ReviewAssignment.user_id.in_(body.user_ids))
@@ -142,7 +142,7 @@ def list_runs(db: Session = Depends(get_db), _: User = Depends(get_current_user)
 
 
 @router.post("/runs")
-def create_run(body: RunIn, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+def create_run(body: RunIn, db: Session = Depends(get_db), admin: User = Depends(require_reviewer)):
     busy = db.scalar(select(ScoringRun.id).where(ScoringRun.status.in_(["queued", "running"])))
     if busy:
         raise HTTPException(409, f"Run {busy} is still in progress; wait for it or cancel it first")
@@ -171,7 +171,7 @@ def compare_runs(ids: str, db: Session = Depends(get_db), _: User = Depends(get_
 
 
 @router.post("/runs/{run_id}/apply")
-def apply_run(run_id: int, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+def apply_run(run_id: int, db: Session = Depends(get_db), admin: User = Depends(require_reviewer)):
     try:
         out = runs.apply(db, run_id, admin.username)
     except ValueError as e:
@@ -216,7 +216,7 @@ def get_taxonomy(db: Session = Depends(get_db), _: User = Depends(get_current_us
 
 
 @router.put("/taxonomy")
-def put_taxonomy(body: TaxonomyIn, db: Session = Depends(get_db), admin: User = Depends(require_admin)):
+def put_taxonomy(body: TaxonomyIn, db: Session = Depends(get_db), admin: User = Depends(require_reviewer)):
     if body.mode not in ("taxonomy", "auto"):
         raise HTTPException(400, "mode must be 'taxonomy' or 'auto'")
     names = [c.name.strip() for c in body.categories]

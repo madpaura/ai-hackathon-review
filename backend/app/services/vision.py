@@ -18,7 +18,7 @@ from ..db import SessionLocal
 from ..llm.base import LLMError
 from ..llm.factory import get_vision_llm
 from ..models import Attachment, ImageAsset
-from . import prompts
+from . import jobs, prompts
 from .attachments import idea_dir
 from .extractors.base import MARKER_RE, ExtractResult, normalize
 
@@ -119,7 +119,7 @@ def describe_pending(db: Session, att: Attachment, force: bool = False) -> None:
     db.commit()  # release the write lock before slow model calls
     # The vision limiter caps calls server-wide; this pool only lets one document use its share.
     with ThreadPoolExecutor(max_workers=min(len(todo), concurrency.value("vision_max_concurrent"))) as pool:
-        list(pool.map(lambda i: _describe_one(i, att.filename, label), todo))
+        list(pool.map(jobs.carry(lambda i: _describe_one(i, att.filename, label)), todo))
     db.expire_all()
 
 
@@ -146,6 +146,11 @@ def _block(a: ImageAsset) -> str:
         return ""
     reason = a.error or a.skip_reason or "not analysed"
     return f"\n\n_[Image at {a.location}: not analysed ({reason})]_\n\n"
+
+
+def image_counts(db: Session, att_id: int) -> dict[str, int]:
+    rows = [a.status for a in db.scalars(select(ImageAsset).where(ImageAsset.attachment_id == att_id))]
+    return {"total": len(rows), "described": rows.count("described"), "failed": rows.count("failed")}
 
 
 def enrich(db: Session, att: Attachment) -> None:

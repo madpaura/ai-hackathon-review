@@ -191,7 +191,7 @@ export default function Ideas() {
         <div className="flex gap-2 flex-wrap">
           <input className="input w-56" placeholder="Search all columns…" value={search} onChange={(e) => setSearch(e.target.value)} />
           <button className="btn-ghost" onClick={() => api.download("/api/export/ideas.xlsx", "hackathon_review.xlsx")}>Export XLSX</button>
-          {isAdmin(user) && <>
+          {canReview(user) && <>
             <button className="btn-ghost" onClick={() => runPipeline("rescore")} title="Re-score all ideas with the active prompt & rubric">Re-score all</button>
             <button className="btn-primary" onClick={() => setPipeline({})} title="Choose which steps to run: full pipeline, or skip straight to scoring on existing data">Run AI pipeline…</button>
           </>}
@@ -203,7 +203,7 @@ export default function Ideas() {
       {job?.status === "cancelled" && <div className="text-sm text-slate-600">{job.kind.replaceAll("_", " ")}: {job.message}. Ideas already processed keep their results; run the pipeline again to continue.</div>}
       <ErrorNote error={err} />
       {info && <div className="text-sm text-emerald-700 flex gap-2">{info}<button className="text-muted" onClick={() => setInfo("")}>×</button></div>}
-      {notice && <div className="text-sm text-brand-700">✉ {notice} {isAdmin(user) && <button className="underline" onClick={() => nav("/outbox")}>Open Outbox</button>}</div>}
+      {notice && <div className="text-sm text-brand-700">✉ {notice} {canReview(user) && <button className="underline" onClick={() => nav("/outbox")}>Open Outbox</button>}</div>}
 
       <div className="flex items-center justify-between gap-2 flex-wrap">
       <div className="flex gap-1.5 flex-wrap">
@@ -238,11 +238,11 @@ export default function Ideas() {
           <b>{selected.length} selected</b>
           <button className="btn-ghost" onClick={() => nav(`/compare?ids=${selected.slice(0, 4).map((s) => s.id).join(",")}`)} disabled={selected.length < 2}>Compare</button>
           {canReview(user) && <button className="btn-ghost" onClick={() => setBulk({ action: "tag", value: "", reason: "" })}>Tag</button>}
-          {isAdmin(user) && <>
+          {canReview(user) && <>
             <button className="btn-ghost" onClick={() => setAssignOpen(true)}>Assign reviewers…</button>
             <button className="btn-ghost" onClick={() => setBulk({ action: "transition", value: "SHORTLISTED", reason: "" })}>Set decision</button>
             <button className="btn-ghost" onClick={() => setPipeline({ ids: selected.map((s) => s.id) })}>Run AI on selected…</button>
-            {canDelete && <button className="btn-ghost !text-rose-700" onClick={() => setConfirmDelete(true)}>Delete…</button>}
+            {canDelete && isAdmin(user) && <button className="btn-ghost !text-rose-700" onClick={() => setConfirmDelete(true)}>Delete…</button>}
           </>}
           <button className="btn-ghost" onClick={() => gridApi?.deselectAll()}>Clear</button>
         </div>

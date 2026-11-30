@@ -5,6 +5,7 @@ import hashlib
 import json
 import logging
 import re
+import time
 
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -258,22 +259,37 @@ def process_attachment(att_id: int, llm: LLM, force: bool = False, steps=PER_IDE
         att = db.get(Attachment, att_id)
         if att is None:
             return errors
+        who = f"{att.idea.project_id} / {att.filename or att.source}"
         if "fetch" in steps:
             if force and not att.source.startswith("upload:"):
                 att.fetch_status = "pending"  # re-fetch: the source file may have been replaced
+            was_ok = att.fetch_status == "ok"
             attachments.fetch(att)
             db.commit()
+            if att.fetch_status != "ok":
+                jobs.job_log(f"{who}: could not fetch: {att.fetch_error}", "warning")
+            elif not was_ok:
+                jobs.job_log(f"{who}: fetched ({(att.size_bytes or 0) // 1024} KB)")
         if "extract" in steps:
+            before = (att.extract_status, att.extractor)
             extract_text(db, att, force=force)
             db.commit()
+            if att.extract_status == "failed":
+                jobs.job_log(f"{who}: extraction failed: {att.extract_error}", "warning")
+            elif att.extract_status == "ok" and (force or before[0] != "ok"):
+                jobs.job_log(f"{who}: extracted with {att.extractor} ({(att.meta or {}).get('chars', 0):,} chars)")
         if "images" in steps:
             describe_images(db, att, force=force)
             db.commit()
+            imgs = vision.image_counts(db, att.id)
+            if imgs["failed"]:
+                jobs.job_log(f"{who}: {imgs['failed']} image(s) could not be described", "warning")
         if "doc_wiki" in steps:
             try:
                 doc_wiki(db, att, llm, force)
             except LLMError as e:
                 errors.append(f"wiki {att.filename}: {e}")
+                jobs.job_log(f"{who}: wiki failed: {e}", "warning")
             db.commit()
     return errors
 
@@ -288,6 +304,8 @@ def process_idea(idea_id: int, *, force: bool = False, score_only: bool = False,
         if idea is None:
             return "missing"
         errors: list[str] = []
+        done_bits: list[str] = []
+        t0 = time.monotonic()
         try:
             if "score" in steps:
                 system_advance(db, idea, "PROCESSING", "Pipeline started")
@@ -297,24 +315,33 @@ def process_idea(idea_id: int, *, force: bool = False, score_only: bool = False,
                 n = min(len(att_ids), concurrency.value("parallel_docs"))
                 if n > 1:
                     with ThreadPoolExecutor(max_workers=n, thread_name_prefix=f"idea{idea_id}") as pool:
-                        for errs in pool.map(lambda a: process_attachment(a, llm, force, doc_steps), att_ids):
+                        for errs in pool.map(jobs.carry(lambda a: process_attachment(a, llm, force, doc_steps)), att_ids):
                             errors.extend(errs)
                 else:
                     for a in att_ids:
                         errors.extend(process_attachment(a, llm, force, doc_steps))
                 db.expire_all()  # attachments were updated in their own sessions
                 idea = db.get(Idea, idea_id)
+                docs = [a for a in idea.attachments if a.phase == 1]
+                ok = sum(a.extract_status == "ok" for a in docs)
+                done_bits.append(f"{ok}/{len(docs)} docs readable" if docs else "no attachments")
             if "idea_wiki" in steps:
                 idea_wiki(db, idea, llm, force)
                 db.commit()
+                done_bits.append("idea wiki")
             if "score" in steps:
+                prev = idea.ai_score
                 score_idea(db, idea, llm, force=force or score_only)
                 system_advance(db, idea, "AI_SCREENED", f"Scored with {idea.ai_prompt_version}")
+                change = "" if prev is None or idea.ai_score is None or prev == idea.ai_score else f" (was {prev})"
+                done_bits.append(f"score {idea.ai_score}{change} → {idea.ai_recommendation or '–'}")
             if doc_steps:
                 idea.pipeline_error = "; ".join(errors)
             elif "score" in steps and idea.pipeline_error and not idea.pipeline_error.startswith("wiki "):
                 idea.pipeline_error = ""  # an earlier scoring failure is resolved; document errors stay visible
             db.commit()
+            jobs.job_log(f"✓ {idea.project_id} · {time.monotonic() - t0:.1f}s · {', '.join(done_bits) or 'nothing to do'}"
+                         + (f" · {len(errors)} problem(s)" if errors else ""), "warning" if errors else "info")
         except Exception as e:  # noqa: BLE001 — surface per-idea failure, continue batch
             db.rollback()
             idea = db.get(Idea, idea_id)
@@ -347,6 +374,11 @@ def _target_ids(params: dict) -> list[int]:
         return [i.id for i in ideas]
 
 
+def _labels(ids: list[int]) -> dict[int, str]:
+    with SessionLocal() as db:
+        return {i: p for i, p in db.execute(select(Idea.id, Idea.project_id).where(Idea.id.in_(ids)))}
+
+
 def _run_batch(ctx: jobs.JobContext, ids: list[int], steps: list[str], force: bool = False,
                score_only: bool = False) -> dict:
     per_idea = [x for x in steps if x in PER_IDEA]
@@ -355,7 +387,9 @@ def _run_batch(ctx: jobs.JobContext, ids: list[int], steps: list[str], force: bo
     if per_idea and ids:
         ctx.set_total(len(ids) + 1, f"{len(ids)} ideas: {names}")
         kw = {"score_only": True} if score_only else {"force": force, "steps": per_idea}
-        r = ctx.run_parallel(lambda i: process_idea(i, **kw), ids, lambda: concurrency.value("parallel_ideas"), "idea")
+        ctx.log(f"{len(ids)} ideas · steps: {', '.join(per_idea)}{' · redo even if unchanged' if force else ''}")
+        r = ctx.run_parallel(lambda i: process_idea(i, **kw), ids, lambda: concurrency.value("parallel_ideas"), "idea",
+                             labels=_labels(ids), log_success=False)
         failed = r["failed"]
     else:
         ctx.set_total(1, names)
@@ -364,6 +398,8 @@ def _run_batch(ctx: jobs.JobContext, ids: list[int], steps: list[str], force: bo
                 "Classifying themes & ranking" if themes else "Similarity & ranking" if similarity else "Ranking")
     stats = analytics.run(force_themes=force and themes, themes=themes, similarity=similarity)
     ctx.advance("Done")
+    if failed:
+        ctx.log(f"{len(failed)} idea(s) failed: " + "; ".join(f"{k}: {v}"[:160] for k, v in list(failed.items())[:5]), "error")
     return {"processed": len(ids) if per_idea else 0, "steps": steps, "failed": failed, "analytics": stats}
 
 

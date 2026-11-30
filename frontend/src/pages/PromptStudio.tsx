@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { api } from "../api";
-import { isAdmin, useAuth } from "../auth";
+import { canReview, useAuth } from "../auth";
 import { ErrorNote, JobProgress, RecBadge, Spinner, fmtDate, useJob } from "../components/ui";
 import type { IdeaRow, PromptGroup, PromptVersion } from "../types";
 import { NewRunModal } from "./Runs";
@@ -11,7 +11,7 @@ interface DryRow { idea_id: number; project_id: string; title: string; before: {
 
 export default function PromptStudio() {
   const { user } = useAuth();
-  const admin = isAdmin(user);
+  const admin = canReview(user);  // reviewers tune prompts, rubric and themes too
   const [groups, setGroups] = useState<PromptGroup[]>([]);
   const [key, setKey] = useState("score_phase1");
   const [sel, setSel] = useState<PromptVersion | null>(null);

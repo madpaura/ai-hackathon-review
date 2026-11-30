@@ -1,3 +1,4 @@
+import { Link } from "react-router-dom";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -130,7 +131,8 @@ export function JobProgress({ job }: { job: Job | null }) {
         <span className="font-medium">{job.kind.replaceAll("_", " ")} · {label}</span>
         <span className="flex items-center gap-3">
           <span className="text-muted tabular-nums">{job.progress}/{job.total} {job.message && `· ${job.message}`}</span>
-          {active && user?.role === "admin" && (
+          {(user?.role === "admin" || user?.role === "reviewer") && <Link className="text-xs text-muted underline" to={`/jobs?job=${job.id}`} title="Open this job's log">log</Link>}
+          {active && (user?.role === "admin" || user?.role === "reviewer") && (
             <button className="btn-ghost !py-0.5 !text-xs !text-rose-700" disabled={requested} title="Stop this job. Items not yet started are skipped; items already in progress finish."
               onClick={async () => { setRequested(true); try { await api.post(`/api/jobs/${job.id}/cancel`); } catch { setRequested(false); } }}>
               {requested ? "Cancelling…" : "Cancel"}

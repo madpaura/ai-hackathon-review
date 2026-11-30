@@ -4,7 +4,7 @@ import { AgGridReact } from "ag-grid-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { api } from "../api";
-import { isAdmin, useAuth } from "../auth";
+import { canReview, useAuth } from "../auth";
 import { ErrorNote, JobProgress, ScoreBar, StatusBadge, fmtDate, useJob } from "../components/ui";
 import type { Criterion, IdeaRow } from "../types";
 
@@ -42,21 +42,21 @@ export default function FinalRound() {
   ], [crits]);
 
   const pending = rows.filter((r) => ["SHORTLISTED", "AWAITING_FINAL"].includes(r.status)).length;
-  const [view, setView] = useState<"submissions" | "evaluation">(isAdmin(user) ? "submissions" : "evaluation");
+  const [view, setView] = useState<"submissions" | "evaluation">(canReview(user) ? "submissions" : "evaluation");
   return (
     <div className="flex flex-col h-full p-5 gap-3">
       <div className="flex items-end justify-between flex-wrap gap-2">
         <div><h1 className="text-xl font-semibold">Final Round</h1>
           <p className="text-sm text-muted">{rows.length} shortlisted ideas · {pending} awaiting final submission. Teams upload through their private submission link; the evaluator then scores what they submitted.</p></div>
-        {isAdmin(user) && view === "evaluation" && <button className="btn-primary" onClick={async () => { try { const r = await api.post<{ job_id: number }>("/api/pipeline/phase2", {}); setJobId(r.job_id); } catch (e) { setErr((e as Error).message); } }}>Evaluate all submissions</button>}
+        {canReview(user) && view === "evaluation" && <button className="btn-primary" onClick={async () => { try { const r = await api.post<{ job_id: number }>("/api/pipeline/phase2", {}); setJobId(r.job_id); } catch (e) { setErr((e as Error).message); } }}>Evaluate all submissions</button>}
       </div>
-      {isAdmin(user) && <div className="border-b border-line flex gap-1">
+      {canReview(user) && <div className="border-b border-line flex gap-1">
         <button className={`tab ${view === "submissions" ? "tab-active" : ""}`} onClick={() => setView("submissions")}>Submissions & links</button>
         <button className={`tab ${view === "evaluation" ? "tab-active" : ""}`} onClick={() => setView("evaluation")}>Evaluation</button>
       </div>}
       {job && job.status !== "done" && <JobProgress job={job} />}
       <ErrorNote error={err} />
-      {view === "submissions" && isAdmin(user) ? <Submissions onChange={load} /> : <div className="flex-1 min-h-[400px]">
+      {view === "submissions" && canReview(user) ? <Submissions onChange={load} /> : <div className="flex-1 min-h-[400px]">
         <AgGridReact<IdeaRow> theme={theme} rowData={rows} columnDefs={cols} defaultColDef={{ sortable: true, filter: true, resizable: true }}
           onRowClicked={(e) => e.data && nav(`/ideas/${e.data.id}`)} />
       </div>}

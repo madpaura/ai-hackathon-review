@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..auth import require_admin
+from ..auth import require_admin, require_reviewer
 from ..db import get_db
 from ..deps import get_idea
 from ..models import Attachment, AuditEvent, Idea, SubmissionLink, User, now
@@ -21,7 +21,7 @@ LINK_STATES = ("SHORTLISTED", "AWAITING_FINAL", "FINAL_SUBMITTED", "AI_EVALUATED
 
 # ======================= admin =======================
 @admin.get("/config")
-def get_config(db: Session = Depends(get_db), _: User = Depends(require_admin)):
+def get_config(db: Session = Depends(get_db), _: User = Depends(require_reviewer)):
     return {"config": fr.get_config(db), "artifacts": fr.ARTIFACTS}
 
 
@@ -31,7 +31,7 @@ def put_config(body: dict, db: Session = Depends(get_db), user: User = Depends(r
 
 
 @admin.get("/links")
-def list_links(db: Session = Depends(get_db), _: User = Depends(require_admin)):
+def list_links(db: Session = Depends(get_db), _: User = Depends(require_reviewer)):
     cfg = fr.get_config(db)
     links = {lk.idea_id: lk for lk in db.scalars(select(SubmissionLink))}
     out = []
@@ -56,7 +56,7 @@ class IdsIn(BaseModel):
 
 
 @admin.post("/links/activate")
-def activate(body: IdsIn, db: Session = Depends(get_db), user: User = Depends(require_admin)):
+def activate(body: IdsIn, db: Session = Depends(get_db), user: User = Depends(require_reviewer)):
     n = 0
     for iid in body.ids:
         idea = db.get(Idea, iid)
@@ -68,7 +68,7 @@ def activate(body: IdsIn, db: Session = Depends(get_db), user: User = Depends(re
 
 
 @admin.get("/links/{idea_id}")
-def get_link(idea_id: int, db: Session = Depends(get_db), user: User = Depends(require_admin)):
+def get_link(idea_id: int, db: Session = Depends(get_db), user: User = Depends(require_reviewer)):
     idea = get_idea(db, idea_id)
     if idea.status not in PHASE2_STATES:
         raise HTTPException(409, "Only shortlisted ideas have submission links")
@@ -79,7 +79,7 @@ def get_link(idea_id: int, db: Session = Depends(get_db), user: User = Depends(r
 
 
 @admin.post("/links/{idea_id}/regenerate")
-def regenerate(idea_id: int, db: Session = Depends(get_db), user: User = Depends(require_admin)):
+def regenerate(idea_id: int, db: Session = Depends(get_db), user: User = Depends(require_reviewer)):
     idea = get_idea(db, idea_id)
     if idea.status not in PHASE2_STATES:
         raise HTTPException(409, "Only shortlisted ideas have submission links")
@@ -89,7 +89,7 @@ def regenerate(idea_id: int, db: Session = Depends(get_db), user: User = Depends
 
 
 @admin.get("/preview/{idea_id}")
-def preview(idea_id: int, db: Session = Depends(get_db), user: User = Depends(require_admin)):
+def preview(idea_id: int, db: Session = Depends(get_db), user: User = Depends(require_reviewer)):
     """What the team sees on their portal page. Read-only: no visit is counted and no link is created."""
     idea = get_idea(db, idea_id)
     if idea.status not in PHASE2_STATES:
@@ -105,7 +105,7 @@ def preview(idea_id: int, db: Session = Depends(get_db), user: User = Depends(re
 
 
 @admin.post("/invite")
-def invite(body: IdsIn, db: Session = Depends(get_db), user: User = Depends(require_admin)):
+def invite(body: IdsIn, db: Session = Depends(get_db), user: User = Depends(require_reviewer)):
     """Queue 'your submission link' emails (FINAL_INVITE) for the selected shortlisted ideas."""
     queued, need_addr, skipped = [], 0, 0
     for iid in body.ids:

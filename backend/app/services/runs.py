@@ -82,8 +82,12 @@ def job_scoring_run(ctx: jobs.JobContext) -> dict:
     status = "done"
     r: dict = {"done": 0, "failed": {}}
     try:
+        with SessionLocal() as db:
+            labels = {i: p for i, p in db.execute(select(Idea.id, Idea.project_id).where(Idea.id.in_(ids)))}
+        ctx.log(f"Run {run_id}: {len(ids)} ideas with prompt v{version}"
+                + (" (reusing identical earlier results)" if reuse else " (fresh model calls)"))
         r = ctx.run_parallel(lambda i: _score_one(run_id, i, version, reuse), ids,
-                             lambda: concurrency.value("parallel_ideas"), "idea")
+                             lambda: concurrency.value("parallel_ideas"), "idea", labels=labels)
     except jobs.Cancelled as c:
         status, r = "cancelled", {"done": c.result.get("done", 0), "failed": c.result.get("failed", {})}
         raise

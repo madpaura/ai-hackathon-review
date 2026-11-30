@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api } from "../api";
-import { isAdmin, useAuth } from "../auth";
+import { canReview, isAdmin, useAuth } from "../auth";
 import { ChartView, fieldCatalog, labelOf, LINE_COLORS, STARTERS, type Agg, type ChartSpec, type ChartType, type Field, type RefLine } from "../components/charts";
 import { ErrorNote, Modal, Spinner } from "../components/ui";
 import { ideasLink, QUICK, type RowFilter } from "../filters";
@@ -82,7 +82,7 @@ export default function Insights() {
             actions={<button className="btn-ghost !py-0.5 !text-xs" onClick={() => setEdit({ spec: { ...s }, shared: false })}>Customise</button>} />))}
       </div>
 
-      {edit && <ChartBuilder initial={edit} rows={rows} fields={fields} quota={quota} canShare={isAdmin(user)}
+      {edit && <ChartBuilder initial={edit} rows={rows} fields={fields} quota={quota} canShare={canReview(user)}
         onClose={() => setEdit(null)} onSaved={() => { setEdit(null); reloadCharts(); }} />}
     </div>
   );

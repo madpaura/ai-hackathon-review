@@ -66,9 +66,14 @@ def test_email_flow(client, admin_headers, smtp):
     assert cfg["password_set"] is True and "password" not in cfg and "password_enc" not in cfg
     assert client.put("/api/email/config", json={"from_email": "not-an-email"}, headers=H).status_code == 400
 
-    # reviewers cannot read SMTP settings
+    # reviewers may read the (password-free) SMTP settings but not change them; viewers neither
     client.post("/api/users", json={"username": "mailrev", "password": "secret123", "role": "reviewer"}, headers=H)
     tok = client.post("/api/auth/login", data={"username": "mailrev", "password": "secret123"}).json()["access_token"]
+    R = {"Authorization": f"Bearer {tok}"}
+    assert "password_enc" not in client.get("/api/email/config", headers=R).json()["config"]
+    assert client.put("/api/email/config", json={"from_email": "x@y.z"}, headers=R).status_code == 403
+    client.post("/api/users", json={"username": "mailview", "password": "secret123", "role": "viewer"}, headers=H)
+    tok = client.post("/api/auth/login", data={"username": "mailview", "password": "secret123"}).json()["access_token"]
     assert client.get("/api/email/config", headers={"Authorization": f"Bearer {tok}"}).status_code == 403
 
     # ---- test email uses the stored (decrypted) password ----

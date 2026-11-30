@@ -101,8 +101,6 @@ def test_full_flow(client, admin_headers):
 
     # ---- decisions ----
     assert client.post(f"/api/ideas/{iid}/transition", json={"to": "SHORTLISTED"}, headers=H).status_code == 400
-    assert client.post(f"/api/ideas/{iid}/transition", json={"to": "SHORTLISTED", "reason": "x"},
-                       headers=R1).status_code == 403
     r = client.post(f"/api/ideas/{iid}/transition", json={"to": "SHORTLISTED", "reason": "Top impact"}, headers=H)
     assert r.status_code == 200
     bottom = [i["id"] for i in ideas if i["tier"] == "Bottom"]

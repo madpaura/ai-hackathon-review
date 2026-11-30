@@ -443,6 +443,7 @@ def send_ids(ids: list[int], actor: str, progress=None, should_stop=None) -> dic
             for n in todo:
                 n.status, n.error, n.attempts = "failed", f"Connection failed: {e}", n.attempts + 1
             db.commit()
+            jobs.job_log(f"Could not connect to the mail server: {e}", "error")
             return {"sent": 0, "failed": len(todo), "skipped": skipped, "error": str(e)}
         try:
             for n in todo:
@@ -453,6 +454,7 @@ def send_ids(ids: list[int], actor: str, progress=None, should_stop=None) -> dic
                 if not EMAIL_RE.match(n.to_email or ""):
                     n.status, n.error = "needs_address", "No valid recipient address"
                     failed += 1
+                    jobs.job_log(f"✗ email #{n.id} ({n.event}): no valid recipient address", "warning")
                     continue
                 try:
                     server.send_message(_message(cfg, n.to_email, n.cc, n.subject, n.body))
@@ -461,12 +463,15 @@ def send_ids(ids: list[int], actor: str, progress=None, should_stop=None) -> dic
                     db.add(AuditEvent(actor_name=actor, action="email.sent", target=idea.project_id if idea else "",
                                       details={"event": n.event, "to": n.to_email}))
                     sent += 1
+                    jobs.job_log(f"✓ email #{n.id} ({n.event}) sent to {n.to_email}")
                 except smtplib.SMTPRecipientsRefused as e:
                     n.status, n.error = "failed", f"Recipient refused: {e.recipients}"
                     failed += 1
+                    jobs.job_log(f"✗ email #{n.id} to {n.to_email}: {n.error}", "error")
                 except (smtplib.SMTPException, OSError) as e:
                     n.status, n.error = "failed", f"{type(e).__name__}: {e}"
                     failed += 1
+                    jobs.job_log(f"✗ email #{n.id} to {n.to_email}: {n.error}", "error")
                 db.commit()
                 if progress:
                     progress()
