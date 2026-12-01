@@ -18,7 +18,7 @@ from ..llm.factory import get_llm
 from ..models import (AIAssessment, Attachment, AuditEvent, Comment, Idea, ImageAsset, Notification, Review,
                       Transition, User)
 from ..services import attachments as att_svc
-from ..services import external, jobs, notify, panel, prompts, vision
+from ..services import external, jobs, notify, panel, prompts, reference, vision
 from ..services.ingest import guess_kind, split_attachments
 from ..services.serialize import attachment_summary, blind_for, idea_row
 from ..state import ALLOWED, PHASE1_DECISIONS, PHASE2_STATES, PHASE2_VERDICTS, system_advance, transition
@@ -44,10 +44,11 @@ def list_ideas(phase: int = 1, db: Session = Depends(get_db), user: User = Depen
     coi = bool(settings_store.get("coi_enforced", db))
     latest = _latest_notifications(db)
     assigned = assignments_by_idea(db, phase)
+    refs = reference.visible_fields(db, user)
     rows = []
     for i in ideas:
         r = idea_row(i, s1.get(i.id, {}), blind, s2.get(i.id, {}) if phase == 2 else None,
-                     conflicted=coi and panel.is_conflicted(user, i))
+                     conflicted=coi and panel.is_conflicted(user, i), refs=refs)
         n = latest.get(i.id)
         r["email_status"] = f"{n.event.replace('_', ' ').lower()}: {n.status.replace('_', ' ')}" if n else ""
         _add_assignees(r, assigned.get(i.id, []), user)
@@ -74,7 +75,9 @@ def idea_detail(idea_id: int, db: Session = Depends(get_db), user: User = Depend
     blind = blind_for(user, db)
     s1 = panel.panel_stats(db, 1, user).get(idea.id, {})
     s2 = panel.panel_stats(db, 2, user).get(idea.id, {})
-    row = idea_row(idea, s1, blind, s2, conflicted=_coi(user, idea, db))
+    refs = reference.visible_fields(db, user)
+    row = idea_row(idea, s1, blind, s2, conflicted=_coi(user, idea, db), refs=refs)
+    ref_headers = {reference.norm(f.source_header) for f in reference.all_fields(db)}
     _add_assignees(row, assignments_by_idea(db, 1).get(idea.id, []), user)
     by_id = {i.id: i for i in db.scalars(select(Idea).where(Idea.id.in_([s["id"] for s in idea.similar or []])))}
     row.update({
@@ -85,7 +88,9 @@ def idea_detail(idea_id: int, db: Session = Depends(get_db), user: User = Depend
         "similar": [{**s, "status": by_id[s["id"]].status if s["id"] in by_id else "",
                      "ai_score": by_id[s["id"]].ai_score if s["id"] in by_id else None} for s in idea.similar or []],
         "attachments": [attachment_summary(a) for a in idea.attachments],
-        "extra_columns": {} if blind else (idea.raw_json or {}).get("extra_columns", {}),
+        "extra_columns": {} if blind else {k: v for k, v in ((idea.raw_json or {}).get("extra_columns") or {}).items()
+                                           if reference.norm(k) not in ref_headers},
+        "reference": reference.detail(idea, refs, blind),
         "p2_scores": idea.p2_scores, "p2_summary": idea.p2_summary, "p2_strengths": idea.p2_strengths,
         "p2_weaknesses": idea.p2_weaknesses, "p2_promise_check": idea.p2_promise_check, "p2_risks": idea.p2_risks,
         "code_profile": idea.code_profile, "verdict_reason": idea.verdict_reason,
@@ -486,13 +491,15 @@ def compare(ids: str = Query(..., description="comma separated idea ids"), db: S
     id_list = [int(x) for x in ids.split(",") if x.strip().isdigit()][:4]
     blind = blind_for(user, db)
     stats = panel.panel_stats(db, 1, user)
+    refs = reference.visible_fields(db, user)
     out = []
     for iid in id_list:
         idea = db.get(Idea, iid)
         if idea:
-            row = idea_row(idea, stats.get(iid, {}), blind)
+            row = idea_row(idea, stats.get(iid, {}), blind, refs=refs)
             row.update({"ai_scores": idea.ai_scores, "ai_strengths": idea.ai_strengths,
                         "ai_weaknesses": idea.ai_weaknesses, "p2_scores": idea.p2_scores})
             out.append(row)
-    return {"ideas": out, "criteria": [{"key": c.key, "name": c.name} for c in prompts.criteria(db, 1)]}
+    return {"ideas": out, "criteria": [{"key": c.key, "name": c.name} for c in prompts.criteria(db, 1)],
+            "reference": [{"key": f.key, "label": f.label, "kind": f.kind} for f in refs]}
 

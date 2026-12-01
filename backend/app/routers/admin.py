@@ -22,7 +22,7 @@ from ..llm.base import LLMError
 from ..llm.factory import PROVIDERS, build_provider
 from ..models import (AuditEvent, Criterion, Idea, ImportBatch, Job, JobLog, LLMUsage, PromptVersion, Review,
                       ReviewAssignment, SavedView, Transition, User)
-from ..services import cleanup, export, extract, finals, ingest, jobs, panel, phase1, prompts
+from ..services import cleanup, export, extract, finals, ingest, jobs, panel, phase1, prompts, reference
 from ..services.extract import docling_available
 
 router = APIRouter(prefix="/api", tags=["admin"])
@@ -36,7 +36,8 @@ def _upload_dir() -> Path:
 
 
 @router.post("/imports/preview")
-async def import_preview(file: UploadFile = File(...), _: User = Depends(require_reviewer)):
+async def import_preview(file: UploadFile = File(...), db: Session = Depends(get_db),
+                         _: User = Depends(require_reviewer)):
     suffix = Path(file.filename or "").suffix.lower()
     if suffix not in (".xlsx", ".xlsm", ".xls", ".csv"):
         raise HTTPException(400, "Upload an .xlsx or .csv file")
@@ -44,10 +45,14 @@ async def import_preview(file: UploadFile = File(...), _: User = Depends(require
     path = _upload_dir() / f"{token}{suffix}"
     path.write_bytes(await file.read())
     try:
-        result = ingest.preview(path)
+        result = ingest.preview(path, ingest.existing_ids(db))
+        df = ingest.read_table(path)
     except Exception as e:  # noqa: BLE001 — return parse errors to the UI
         path.unlink(missing_ok=True)
         raise HTTPException(400, f"Could not read file: {e}") from e
+    # every column gets a suggestion: the page lists the ones not mapped to a portal field
+    cols = [h for h in result["headers"] if h != result["mapping"].get("project_id")]
+    result["reference"] = reference.suggest(db, cols, {h: list(df[h].astype(str)) for h in cols})
     return {"token": f"{token}{suffix}", "filename": file.filename, **result}
 
 
@@ -57,6 +62,8 @@ class CommitIn(BaseModel):
     mapping: dict[str, str | None]
     auto_process: bool = True
     pipeline_steps: list[str] | None = None  # None = full pipeline
+    reference_columns: list[dict] = []  # [{header, keep, field_key?, label, kind, hide_blind, admin_only, show_ai}]
+    replace_reference: bool = False  # admin only: overwrite kept values that differ in this file (logged)
 
 
 @router.post("/imports/commit")
@@ -67,11 +74,15 @@ def import_commit(body: CommitIn, db: Session = Depends(get_db), user: User = De
         steps = phase1.normalize_steps(body.pipeline_steps)
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
+    if body.replace_reference and user.role != "admin":
+        raise HTTPException(403, "Only admins can replace kept reference values")
     path = _upload_dir() / body.token
     if not path.exists():
         raise HTTPException(404, "Upload expired; preview again")
+    stats = reference.new_stats()
     try:
-        batch = ingest.commit(db, path, body.mapping, user, body.filename or body.token)
+        batch = ingest.commit(db, path, body.mapping, user, body.filename or body.token,
+                              ref_columns=body.reference_columns, replace_refs=body.replace_reference, ref_stats=stats)
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
     db.add(AuditEvent(actor_name=user.username, action="import", target=batch.filename,
@@ -80,9 +91,11 @@ def import_commit(body: CommitIn, db: Session = Depends(get_db), user: User = De
     job = None
     if body.auto_process:
         ids = list(db.scalars(select(Idea.id).where(Idea.import_batch_id == batch.id)))
-        job = jobs.submit("phase1_process", {"idea_ids": ids, "steps": steps}, user.username)
+        if ids:  # an empty list would mean "every idea" to the pipeline
+            job = jobs.submit("phase1_process", {"idea_ids": ids, "steps": steps}, user.username)
     return {"batch_id": batch.id, "rows": batch.rows, "created": batch.created, "updated": batch.updated,
-            "issues": batch.issues, "job_id": job.id if job else None}
+            "issues": batch.issues, "job_id": job.id if job else None,
+            "reference": {k: stats[k] for k in ("filled", "unchanged", "kept", "replaced", "conflicts")}}
 
 
 @router.get("/imports")

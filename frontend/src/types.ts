@@ -42,7 +42,7 @@ export interface IdeaDetail extends IdeaRow {
   idea_wiki: string; ai_scores: Record<string, CritScore>; ai_strengths: string[]; ai_weaknesses: string[];
   red_flags_list: string[]; questions: string[]; claims_unsupported: string[]; ai_model: string;
   similar: { id: number; project_id: string; title: string; similarity: number; status: string; ai_score: number | null }[];
-  attachments: AttachmentSummary[]; extra_columns: Record<string, string>;
+  attachments: AttachmentSummary[]; extra_columns: Record<string, string>; reference: ReferenceValue[];
   p2_scores: Record<string, CritScore>; p2_summary: string; p2_strengths: string[]; p2_weaknesses: string[];
   p2_promise_check: { promise: string; status: string; evidence: string }[]; p2_risks: string[];
   code_profile: Record<string, unknown>; verdict_reason: string; final_submitted_at: string | null;
@@ -77,3 +77,9 @@ export interface Job {
 export interface PromptVersion { id: number; key: string; version: number; system: string; template: string; notes: string; active: boolean; created_by: string; created_at: string; }
 export interface PromptGroup { key: string; description: string; placeholders: string; stage: string; section: string; name: string; versions: PromptVersion[]; }
 export interface PromptStage { key: string; label: string; description: string; }
+
+export interface ReferenceField {
+  id: number; key: string; label: string; source_header: string; kind: string; hide_blind: boolean; admin_only: boolean;
+  show_ai: boolean; show_in_list: boolean; order: number; filled: number; created_by: string; created_at: string | null;
+}
+export interface ReferenceValue { key: string; label: string; kind: string; value: string; hidden: boolean; source: { file?: string; at?: string; by?: string } }

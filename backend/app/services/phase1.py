@@ -19,7 +19,7 @@ from ..llm.base import LLMError
 from ..llm.factory import LLM, get_llm
 from ..models import AIAssessment, Attachment, Idea, now
 from ..state import system_advance
-from . import analytics, attachments, extract, jobs, prompts, vision
+from . import analytics, attachments, extract, jobs, prompts, reference, vision
 
 log = logging.getLogger(__name__)
 CHUNK_CHARS = 120_000  # ~30k tokens; beyond this, map-reduce the document
@@ -142,6 +142,9 @@ def score_input(db: Session, idea: Idea, system: str, template: str, label: str)
     crits = prompts.criteria(db, 1)
     rubric = prompts.rubric_text(crits)
     material = idea.idea_wiki or fields_text(idea)
+    ref = reference.ai_text(db, idea)  # only fields an admin chose to show the AI
+    if ref:
+        material += "\n\n" + ref
     missing = [a.filename for a in idea.attachments if a.phase == 1 and a.extract_status != "ok"]
     if missing:
         material += f"\n\n_Note: these attachments could not be read: {', '.join(missing)}_"

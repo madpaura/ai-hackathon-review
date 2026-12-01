@@ -9,6 +9,7 @@ import { AssignModal } from "../components/AssignModal";
 import { PipelineDialog } from "../components/PipelineDialog";
 import { DeleteConfirm, deletedMessage, type DeleteResult } from "../components/DeleteConfirm";
 import { ColumnChooser, ViewManager, type ColumnPreset } from "../components/GridViews";
+import { refColumns, useReferenceFields } from "../components/Reference";
 import { ErrorNote, JobProgress, Modal, RecBadge, ScoreBar, StatusBadge, TierBadge, useJob } from "../components/ui";
 import { applyFilters, describe, parseFilters, QUICK, type RowFilter } from "../filters";
 import type { Criterion, IdeaRow } from "../types";
@@ -23,9 +24,9 @@ const LOCKED = ["rank_overall", "project_id", "title"];
 const ESSENTIAL = ["status", "cluster_label", "ai_score", "tier", "ai_recommendation", "red_flags_count", "panel_avg",
   "reviews_count", "assigned_to", "my_score", "final_decision"];
 
-function presets(critKeys: string[]): ColumnPreset[] {
+function presets(critKeys: string[], refKeys: string[], listRefKeys: string[]): ColumnPreset[] {
   return [
-    { key: "essential", label: "Essential", hint: "Status, AI score, tier, recommendation, flags, panel and decision", cols: ESSENTIAL },
+    { key: "essential", label: "Essential", hint: "Status, AI score, tier, recommendation, flags, panel, decision and reference data", cols: [...ESSENTIAL, ...listRefKeys.map((k) => `ref_${k}`)] },
     { key: "ai", label: "AI deep-dive", hint: "Every AI signal incl. per-criterion scores, outliers and similarity",
       cols: ["status", "cluster_label", "ai_score", "tier", "percentile", "rank_change", "rank_in_cluster", "ai_recommendation", "ai_confidence",
         "z_score", "outlier_flag", "max_similarity", "nearest_title", "red_flags_count", "docs_ok", ...critKeys.map((k) => `score_${k}`)] },
@@ -34,6 +35,8 @@ function presets(critKeys: string[]): ColumnPreset[] {
         "my_recommendation", "final_decision", "decision_reason", "email_status", "tags"] },
     { key: "submission", label: "Submission", hint: "What the team submitted",
       cols: ["status", "employee_name", "team", "team_name", "team_members", "problem_statement", "impact", "category", "keywords", "docs_ok"] },
+    ...(refKeys.length ? [{ key: "reference", label: "Reference data", hint: "Imported results kept as is, next to the AI and panel",
+      cols: ["status", "ai_score", "panel_avg", "final_decision", ...refKeys.map((k) => `ref_${k}`)] }] : []),
     { key: "all", label: "All columns", hint: "Show everything", cols: "all" },
   ];
 }
@@ -75,8 +78,9 @@ export default function Ideas() {
   }, []);
   useEffect(() => { load(); }, [load]);
   useEffect(() => { if (isAdmin(user)) api.get<{ delete_allowed: boolean }>("/api/data/status").then((r) => setCanDelete(r.delete_allowed)).catch(() => {}); }, [user]);
+  const { fields: refs } = useReferenceFields();
   const critKeys = useMemo(() => crits.map((c) => c.key), [crits]);
-  const viewPresets = useMemo(() => presets(critKeys), [critKeys]);
+  const viewPresets = useMemo(() => presets(critKeys, refs.map((f) => f.key), refs.filter((f) => f.show_in_list).map((f) => f.key)), [critKeys, refs]);
   const job = useJob(jobId, () => load());
 
   const base = useMemo(() => applyFilters(rows, urlFilters), [rows, urlFilters]);
@@ -154,7 +158,8 @@ export default function Ideas() {
         { field: "ai_prompt_version", headerName: "Prompt", initialWidth: 140, initialHide: true },
       ],
     },
-  ], [crits]);
+    ...(refs.length ? [{ headerName: "Reference data (imported)", children: refColumns<IdeaRow>(refs) }] : []),
+  ], [crits, refs]);
 
   const defaultColDef = useMemo<ColDef>(() => ({ sortable: true, filter: true, resizable: true, floatingFilter: false }), []);
 

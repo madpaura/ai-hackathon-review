@@ -1,6 +1,7 @@
 import type { ColDef, ICellRendererParams } from "ag-grid-community";
 import { themeQuartz } from "ag-grid-community";
 import { AgGridReact } from "ag-grid-react";
+import { refColumns, useReferenceFields } from "../components/Reference";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { api } from "../api";
@@ -28,6 +29,7 @@ export default function FinalRound() {
   const [err, setErr] = useState<string | null>(null);
   const [jobId, setJobId] = useState<number | null>(null);
   const [runOpen, setRunOpen] = useState(false);
+  const { fields: refs } = useReferenceFields();
   const load = useCallback(() => {
     Promise.all([api.get<IdeaRow[]>("/api/ideas?phase=2"), api.get<(Criterion & { active: boolean })[]>("/api/rubric/2"), api.get<Overview>("/api/finals/overview")])
       .then(([r, c, o]) => { setRows(r); setCrits(c.filter((x) => x.active)); setOv(o); }).catch((e) => setErr(e.message));
@@ -54,7 +56,8 @@ export default function FinalRound() {
     { headerName: "Steps", width: 90, valueGetter: (p) => `${p.data?.steps_ok ?? 0}/${ov?.steps.length ?? 9}`, cellClass: (p) => (p.data?.steps_failed.length ? "text-rose-700" : "") },
     { field: "health_errors", headerName: "Missing/broken", width: 120, cellClass: (p) => (p.value ? "text-rose-700 font-semibold" : "") },
     { field: "ai_score", headerName: "Phase 1 AI", width: 100 },
-  ], [crits, ov]);
+    ...refColumns<Row>(refs).map((c) => ({ ...c, hide: c.initialHide })),
+  ], [crits, ov, refs]);
 
   const pending = rows.filter((r) => ["SHORTLISTED", "AWAITING_FINAL"].includes(r.status)).length;
   const [view, setView] = useState<"submissions" | "evaluation" | "discuss" | "settings">(canReview(user) ? "submissions" : "evaluation");

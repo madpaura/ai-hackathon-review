@@ -27,7 +27,9 @@ def attachment_summary(a: Attachment) -> dict:
             "extract_notes": (a.meta or {}).get("extract_notes", [])}
 
 
-def idea_row(idea: Idea, stats: dict, blind: bool, p2stats: dict | None = None, conflicted: bool = False) -> dict:
+def idea_row(idea: Idea, stats: dict, blind: bool, p2stats: dict | None = None, conflicted: bool = False,
+             refs: list | None = None) -> dict:
+    """refs: the reference fields this user may see (values added as ref_<key>)."""
     row = {f: getattr(idea, f) for f in SUBMITTED_FIELDS}
     if blind:
         for f in IDENTITY_FIELDS:
@@ -69,6 +71,9 @@ def idea_row(idea: Idea, stats: dict, blind: bool, p2stats: dict | None = None, 
     row["my_recommendation"], row["my_submitted"] = s.get("my_recommendation") or "", bool(s.get("my_submitted"))
     row["ai_human_gap"] = round(row["panel_avg"] - idea.ai_score, 1) \
         if row.get("panel_avg") is not None and idea.ai_score is not None else None
+    if refs:
+        from .reference import row_values
+        row.update(row_values(idea, refs, blind))
     if p2stats:
         row.update({"p2_panel_avg": p2stats.get("panel_avg"), "p2_reviews_count": p2stats.get("reviews_count"),
                     "p2_my_submitted": p2stats.get("my_submitted")})

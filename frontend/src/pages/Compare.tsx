@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { PolarAngleAxis, PolarGrid, PolarRadiusAxis, Radar, RadarChart, ResponsiveContainer, Legend, Tooltip } from "recharts";
 import { api } from "../api";
+import { RefValue } from "../components/Reference";
 import { RecBadge, ScoreBar, StatusBadge } from "../components/ui";
 import type { CritScore, IdeaRow } from "../types";
 
@@ -11,7 +12,7 @@ const COLORS = ["#2952d9", "#059669", "#d97706", "#db2777"];
 export default function Compare() {
   const [sp, setSp] = useSearchParams();
   const [all, setAll] = useState<IdeaRow[]>([]);
-  const [data, setData] = useState<{ ideas: CIdea[]; criteria: { key: string; name: string }[] } | null>(null);
+  const [data, setData] = useState<{ ideas: CIdea[]; criteria: { key: string; name: string }[]; reference?: { key: string; label: string; kind: string }[] } | null>(null);
   const ids = (sp.get("ids") || "").split(",").filter(Boolean);
   useEffect(() => { api.get<IdeaRow[]>("/api/ideas").then(setAll).catch(() => {}); }, []);
   useEffect(() => { if (ids.length) api.get<typeof data>(`/api/compare?ids=${ids.join(",")}`).then(setData); else setData(null); }, [sp]); // eslint-disable-line
@@ -47,6 +48,7 @@ export default function Compare() {
                   const vals = data.ideas.map((i) => i.ai_scores?.[c.key]?.score ?? 0); const best = Math.max(...vals);
                   return <Row key={c.key} label={c.name}>{data.ideas.map((i, k) => <span key={i.id} className={vals[k] === best ? "font-bold text-emerald-700" : ""} title={i.ai_scores?.[c.key]?.rationale}>{vals[k] || "–"}</span>)}</Row>;
                 })}
+                {(data.reference || []).map((f) => <Row key={f.key} label={`${f.label} (reference)`}>{data.ideas.map((i) => { const v = (i as unknown as Record<string, unknown>)[`ref_${f.key}`]; return <span key={i.id}>{v == null || v === "" ? "–" : <RefValue kind={f.kind} value={String(v)} />}</span>; })}</Row>)}
                 <Row label="Summary">{data.ideas.map((i) => <span key={i.id} className="text-slate-600">{i.ai_summary}</span>)}</Row>
                 <Row label="Strengths">{data.ideas.map((i) => <ul key={i.id} className="list-disc pl-4">{i.ai_strengths?.map((s, n) => <li key={n}>{s}</li>)}</ul>)}</Row>
                 <Row label="Weaknesses">{data.ideas.map((i) => <ul key={i.id} className="list-disc pl-4">{i.ai_weaknesses?.map((s, n) => <li key={n}>{s}</li>)}</ul>)}</Row>

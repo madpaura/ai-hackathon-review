@@ -53,6 +53,9 @@ class Idea(Base):
     category_reasoning: Mapped[str] = mapped_column(Text, default="")
     keywords: Mapped[str] = mapped_column(Text, default="")
     raw_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    # Reference data kept as imported: {field_key: value}; never changed by reviewing or AI steps.
+    ref_data: Mapped[dict] = mapped_column(JSON, default=dict)
+    ref_src: Mapped[dict] = mapped_column(JSON, default=dict)  # {field_key: {file, batch, at}}
     import_batch_id: Mapped[int | None] = mapped_column(ForeignKey("import_batches.id"), nullable=True)
 
     # ---- workflow ----
@@ -397,6 +400,23 @@ class JobLog(Base):
     ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     level: Mapped[str] = mapped_column(String(10), default="info")  # info | warning | error
     message: Mapped[str] = mapped_column(Text, default="")
+
+
+class ReferenceField(Base):
+    """An imported column kept as is (e.g. results from another evaluation)."""
+    __tablename__ = "reference_fields"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    key: Mapped[str] = mapped_column(String(80), unique=True)
+    label: Mapped[str] = mapped_column(String(200))
+    source_header: Mapped[str] = mapped_column(String(400), default="")
+    kind: Mapped[str] = mapped_column(String(20), default="text")  # text|longtext|number|link|date
+    hide_blind: Mapped[bool] = mapped_column(Boolean, default=False)
+    admin_only: Mapped[bool] = mapped_column(Boolean, default=False)
+    show_ai: Mapped[bool] = mapped_column(Boolean, default=False)
+    show_in_list: Mapped[bool] = mapped_column(Boolean, default=True)
+    order: Mapped[int] = mapped_column(Integer, default=0)
+    created_by: Mapped[str] = mapped_column(String(120), default="system")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
 class ImportBatch(Base):

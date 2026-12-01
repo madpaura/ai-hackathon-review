@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { PolarAngleAxis, PolarGrid, PolarRadiusAxis, Radar, RadarChart, ResponsiveContainer, Tooltip } from "recharts";
 import { api } from "../api";
+import { ReferenceCard } from "../components/Reference";
 import { canReview, useAuth } from "../auth";
 import { AuthImage, ErrorNote, JobProgress, Markdown, Modal, RecBadge, RelevanceBadge, ScoreBar, Spinner, StatusBadge, TierBadge, fmtDate, useJob } from "../components/ui";
 import { Dossier } from "../components/Dossier";
@@ -239,6 +240,7 @@ function Overview({ d }: { d: Detail }) {
             <Link to="/outbox" className="text-xs text-brand-700 underline">Open Outbox</Link>
           </div>
         )}
+        <ReferenceCard items={d.reference} />
         {Object.keys(d.extra_columns || {}).length > 0 && (
           <div className="card p-5 space-y-2"><div className="label">Other imported columns</div>
             {Object.entries(d.extra_columns).map(([k, v]) => <Field key={k} label={k} value={v} />)}</div>

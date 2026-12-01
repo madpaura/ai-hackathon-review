@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from ..models import Attachment, Idea, ImportBatch, User
 from ..state import transition
+from . import reference
 
 # field -> (label, aliases). Aliases are normalised (lowercase alnum). A trailing '*' means prefix match.
 FIELDS: dict[str, tuple[str, list[str]]] = {
@@ -113,7 +114,11 @@ def _auto_project_id(row: dict) -> str:
     return "AUTO-" + hashlib.sha1(basis.encode()).hexdigest()[:8].upper()
 
 
-def preview(path: Path) -> dict:
+def existing_ids(db: Session) -> set[str]:
+    return set(db.scalars(select(Idea.project_id)))
+
+
+def preview(path: Path, existing: set[str] | None = None) -> dict:
     df = read_table(path)
     headers = list(df.columns)
     mapping = suggest_mapping(headers)
@@ -124,15 +129,33 @@ def preview(path: Path) -> dict:
         "fields": {k: v[0] for k, v in FIELDS.items()},
         "unmapped_headers": [h for h in headers if h not in mapping.values()],
         "sample": df.head(5).to_dict(orient="records"),
-        "issues": validate(df, mapping),
+        "issues": validate(df, mapping, existing),
+        "existing_rows": sum(str(v).strip() in (existing or set()) for v in df[mapping["project_id"]])
+        if mapping.get("project_id") else 0,
     }
 
 
-def validate(df: pd.DataFrame, mapping: dict) -> list[dict]:
+def updates_only(df: pd.DataFrame, mapping: dict, existing: set[str] | None) -> bool:
+    """Every row names an idea that is already in the system (e.g. a sheet of extra results)."""
+    pid_col = mapping.get("project_id")
+    if not existing or not pid_col or pid_col not in df.columns or not len(df):
+        return False
+    ids = [str(v).strip() for v in df[pid_col]]
+    return all(i and i in existing for i in ids)
+
+
+def validate(df: pd.DataFrame, mapping: dict, existing: set[str] | None = None) -> list[dict]:
     issues: list[dict] = []
+    only_updates = updates_only(df, mapping, existing)
     for f in REQUIRED:
         if not mapping.get(f):
-            issues.append({"level": "error", "row": None, "message": f"No column mapped to required field '{FIELDS[f][0]}'"})
+            if only_updates:
+                issues.append({"level": "info", "row": None, "message": f"Every row updates an existing idea; "
+                               f"'{FIELDS[f][0]}' is not in this file and stays unchanged"})
+            else:
+                issues.append({"level": "error", "row": None,
+                               "message": f"No column mapped to required field '{FIELDS[f][0]}'"
+                                          + (" (needed because some rows are new ideas)" if existing else "")})
     pid_col = mapping.get("project_id")
     if pid_col:
         dup = df[pid_col][df[pid_col].str.strip() != ""].duplicated(keep=False)
@@ -150,20 +173,25 @@ def validate(df: pd.DataFrame, mapping: dict) -> list[dict]:
 
 
 def commit(db: Session, path: Path, mapping: dict[str, str | None], actor: User,
-           filename: str) -> ImportBatch:
+           filename: str, ref_columns: list[dict] | None = None, replace_refs: bool = False,
+           ref_stats: dict | None = None) -> ImportBatch:
+    """Upsert ideas by Project ID. ref_columns: unmapped columns to keep as reference fields (write-once)."""
     df = read_table(path)
-    issues = validate(df, mapping)
+    issues = validate(df, mapping, existing_ids(db))
     if any(i["level"] == "error" for i in issues):
         raise ValueError("; ".join(i["message"] for i in issues if i["level"] == "error"))
     batch = ImportBatch(filename=filename, rows=len(df), mapping=mapping, issues=issues, created_by=actor.username)
     db.add(batch)
     db.flush()
     mapped_headers = {h for h in mapping.values() if h}
+    ref_cols = reference.ensure_fields(db, [c for c in ref_columns or [] if c.get("header") in df.columns
+                                            and c.get("header") not in mapped_headers], actor.username)
+    stats = ref_stats if ref_stats is not None else reference.new_stats()
     for _, r in df.iterrows():
         row = {f: str(r[h]).strip() if h else "" for f, h in mapping.items()}
         pid = row.get("project_id") or _auto_project_id(row)
         raw = {k: str(v) for k, v in r.items()}
-        extra = {k: v for k, v in raw.items() if k not in mapped_headers}
+        extra = {k: v for k, v in raw.items() if k not in mapped_headers and k not in ref_cols}
         idea = db.scalar(select(Idea).where(Idea.project_id == pid))
         is_new = idea is None
         if is_new:
@@ -172,8 +200,15 @@ def commit(db: Session, path: Path, mapping: dict[str, str | None], actor: User,
         for f in FIELDS:
             if f != "project_id" and mapping.get(f):
                 setattr(idea, f, row[f])
-        idea.raw_json = {"row": raw, "extra_columns": extra}
-        idea.import_batch_id = batch.id
+        if is_new or mapping.get("problem_statement"):
+            idea.raw_json = {"row": raw, "extra_columns": extra}
+            idea.import_batch_id = batch.id
+        else:  # a sheet of extra columns for existing ideas: add to what was imported, keep the original batch
+            old = idea.raw_json or {}
+            idea.raw_json = {"row": {**(old.get("row") or {}), **raw},
+                             "extra_columns": {**(old.get("extra_columns") or {}), **extra}}
+        if ref_cols:
+            reference.apply_row(idea, raw, ref_cols, batch, replace_refs, stats)
         db.flush()
         _sync_attachments(db, idea)
         if is_new:
@@ -181,6 +216,13 @@ def commit(db: Session, path: Path, mapping: dict[str, str | None], actor: User,
             transition(db, idea, "INGESTED", actor, f"Imported from {filename}")
         else:
             batch.updated += 1
+    if stats["replaced"]:
+        reference.log_replacements(db, actor.username, filename, stats)
+    if ref_cols:
+        batch.issues = list(batch.issues or []) + [{
+            "level": "info", "row": None,
+            "message": f"Reference fields: {stats['filled']} values filled, {stats['replaced']} replaced, "
+                       f"{stats['kept']} kept (file had a different value)"}]
     db.commit()
     return batch
 

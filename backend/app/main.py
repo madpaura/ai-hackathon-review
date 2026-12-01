@@ -13,7 +13,8 @@ from .llm import connections
 from .config import get_settings
 from .db import Base, SessionLocal, engine
 from .models import User
-from .routers import admin, auth, backups, external, final_round, finals, ideas, llm, notifications, workflow
+from .routers import (admin, auth, backups, external, final_round, finals, ideas, llm, notifications, reference,
+                      workflow)
 from .services import finals as _finals, jobs, notify, phase1, phase2, prompts  # noqa: F401 — modules register jobs
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -74,6 +75,7 @@ app.include_router(workflow.router)
 app.include_router(backups.router)
 app.include_router(external.router)
 app.include_router(finals.router)
+app.include_router(reference.router)
 app.include_router(final_round.admin)
 app.include_router(final_round.public)
 
