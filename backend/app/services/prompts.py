@@ -335,6 +335,33 @@ recommendation: WINNER, FINALIST or NOT_SELECTED.""",
     },
 }
 
+# Prompt Studio grouping: stage -> (label, what it covers); prompt -> (stage, section, readable name)
+STAGES = {
+    "curate": ("Content curation", "Turns submissions into the material reviewers and the AI read: document and "
+                                   "image pages, the idea wiki, and in the final round the code reading and demo video timeline."),
+    "shortlist": ("Shortlist", "Phase 1: placing every idea in a theme and scoring it against the shortlist rubric."),
+    "final": ("Final evaluation", "Final round: checking each team's claims against the evidence and scoring finalists "
+                                  "per criterion."),
+}
+PROMPT_META = {
+    "doc_wiki": ("curate", "Documents and images", "Document page"),
+    "image_describe": ("curate", "Documents and images", "Image description"),
+    "idea_wiki": ("curate", "Documents and images", "Idea wiki"),
+    "code_select": ("curate", "Source code (final round)", "Pick files to read"),
+    "code_module": ("curate", "Source code (final round)", "Summarise a module"),
+    "code_wiki": ("curate", "Source code (final round)", "What the code really does"),
+    "video_timeline": ("curate", "Demo video (final round)", "Video timeline"),
+    "ask": ("curate", "Reviewer assistant", "Ask about an idea"),
+    "classify_ideas": ("shortlist", "Themes", "Classify into themes"),
+    "cluster_names": ("shortlist", "Themes", "Name automatic clusters"),
+    "score_phase1": ("shortlist", "Scoring", "Shortlist scoring"),
+    "claims_extract": ("final", "Claims", "Extract claims"),
+    "claims_verify": ("final", "Claims", "Verify claims"),
+    "eval_criterion": ("final", "Scoring", "Score one criterion"),
+    "eval_summary": ("final", "Scoring", "Overall verdict"),
+    "eval_phase2": ("final", "Scoring", "Single-call scoring (fast mode)"),
+}
+
 DEFAULT_CRITERIA = {
     1: [
         ("business_impact", "Business Impact", 25,

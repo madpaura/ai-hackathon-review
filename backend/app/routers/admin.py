@@ -272,9 +272,16 @@ def list_prompts(db: Session = Depends(get_db), _: User = Depends(get_current_us
     for key, d in prompts.DEFAULTS.items():
         versions = list(db.scalars(select(PromptVersion).where(PromptVersion.key == key)
                                    .order_by(PromptVersion.version.desc())))
+        stage, section, name = prompts.PROMPT_META.get(key, ("curate", "Other", key.replace("_", " ")))
         out.append({"key": key, "description": d["description"], "placeholders": d["placeholders"],
+                    "stage": stage, "section": section, "name": name,
                     "versions": [pv_out(v) for v in versions]})
     return out
+
+
+@router.get("/prompt-stages")
+def prompt_stages(_: User = Depends(get_current_user)):
+    return [{"key": k, "label": label, "description": desc} for k, (label, desc) in prompts.STAGES.items()]
 
 
 class PromptIn(BaseModel):

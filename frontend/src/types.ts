@@ -75,4 +75,5 @@ export interface Job {
 }
 
 export interface PromptVersion { id: number; key: string; version: number; system: string; template: string; notes: string; active: boolean; created_by: string; created_at: string; }
-export interface PromptGroup { key: string; description: string; placeholders: string; versions: PromptVersion[]; }
+export interface PromptGroup { key: string; description: string; placeholders: string; stage: string; section: string; name: string; versions: PromptVersion[]; }
+export interface PromptStage { key: string; label: string; description: string; }

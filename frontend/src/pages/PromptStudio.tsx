@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { api } from "../api";
 import { canReview, useAuth } from "../auth";
 import { ErrorNote, JobProgress, RecBadge, Spinner, fmtDate, useJob } from "../components/ui";
-import type { IdeaRow, PromptGroup, PromptVersion } from "../types";
+import type { IdeaRow, PromptGroup, PromptStage, PromptVersion } from "../types";
 import { NewRunModal } from "./Runs";
 
 interface Crit { key: string; name: string; description: string; weight: number; active: boolean; }
@@ -13,7 +13,10 @@ export default function PromptStudio() {
   const { user } = useAuth();
   const admin = canReview(user);  // reviewers tune prompts, rubric and themes too
   const [groups, setGroups] = useState<PromptGroup[]>([]);
-  const [key, setKey] = useState("score_phase1");
+  const [stages, setStages] = useState<PromptStage[]>([]);
+  const [params, setParams] = useSearchParams();
+  const key = params.get("key") || "score_phase1";
+  const setKey = (k: string) => setParams({ key: k }, { replace: true });
   const [sel, setSel] = useState<PromptVersion | null>(null);
   const [system, setSystem] = useState("");
   const [template, setTemplate] = useState("");
@@ -26,12 +29,27 @@ export default function PromptStudio() {
   const job = useJob(jobId);
 
   const load = useCallback(async () => {
-    const g = await api.get<PromptGroup[]>("/api/prompts");
-    setGroups(g);
+    const [g, st] = await Promise.all([api.get<PromptGroup[]>("/api/prompts"), api.get<PromptStage[]>("/api/prompt-stages")]);
+    setGroups(g); setStages(st);
     return g;
   }, []);
   useEffect(() => { load().catch((e) => setErr(e.message)); }, [load]);
   const group = groups.find((g) => g.key === key);
+  const stage = group?.stage || "shortlist";
+  const stageInfo = stages.find((s) => s.key === stage);
+  const sections = useMemo(() => {
+    const out: { name: string; items: PromptGroup[] }[] = [];
+    for (const g of groups.filter((x) => x.stage === stage)) {
+      const sec = out.find((x) => x.name === g.section);
+      if (sec) sec.items.push(g); else out.push({ name: g.section, items: [g] });
+    }
+    return out;
+  }, [groups, stage]);
+  function pickStage(s: string) {
+    if (s === stage) return;
+    const first = groups.find((g) => g.stage === s);
+    if (first) setKey(first.key);
+  }
   useEffect(() => {
     const v = group?.versions.find((x) => x.active) || group?.versions[0];
     if (v) { setSel(v); setSystem(v.system); setTemplate(v.template); setNotes(""); }
@@ -52,18 +70,31 @@ export default function PromptStudio() {
     <div className="p-5 space-y-4 max-w-[1500px]">
       <div><h1 className="text-xl font-semibold">Prompt Studio</h1>
         <p className="text-sm text-muted">Tune how the AI reads and judges ideas. Every version is kept, and every AI score records the version that produced it. Dry-run on sample ideas before re-scoring everything.</p></div>
-      <div className="grid lg:grid-cols-[220px_1fr] gap-4">
-        <div className="card p-2 h-fit">
-          {groups.map((g) => (
-            <button key={g.key} onClick={() => setKey(g.key)} className={`w-full text-left rounded-lg px-3 py-2 text-sm ${g.key === key ? "bg-brand-50 text-brand-700 font-semibold" : "hover:bg-slate-50"}`}>
-              {g.key.replaceAll("_", " ")}<div className="text-xs text-muted font-normal">v{g.versions.find((v) => v.active)?.version} active · {g.versions.length} versions</div>
-            </button>
+      <div className="border-b border-line flex gap-1 overflow-x-auto">
+        {stages.map((s) => (
+          <button key={s.key} onClick={() => pickStage(s.key)} className={`px-4 py-2 text-sm whitespace-nowrap border-b-2 -mb-px ${s.key === stage ? "border-brand-600 text-brand-700 font-semibold" : "border-transparent text-muted hover:text-slate-800"}`}>
+            {s.label} <span className="text-xs text-muted font-normal">{groups.filter((g) => g.stage === s.key).length}</span>
+          </button>
+        ))}
+      </div>
+      {stageInfo && <p className="text-sm text-muted -mt-1">{stageInfo.description}</p>}
+      <div className="grid lg:grid-cols-[240px_1fr] gap-4">
+        <div className="card p-2 h-fit space-y-2">
+          {sections.map((sec) => (
+            <div key={sec.name}>
+              <div className="px-3 pt-1 pb-0.5 text-[11px] uppercase tracking-wide text-muted font-semibold">{sec.name}</div>
+              {sec.items.map((g) => (
+                <button key={g.key} onClick={() => setKey(g.key)} className={`w-full text-left rounded-lg px-3 py-2 text-sm ${g.key === key ? "bg-brand-50 text-brand-700 font-semibold" : "hover:bg-slate-50"}`}>
+                  {g.name}<div className="text-xs text-muted font-normal"><span className="font-mono">{g.key}</span> · v{g.versions.find((v) => v.active)?.version} active · {g.versions.length}</div>
+                </button>
+              ))}
+            </div>
           ))}
         </div>
         <div className="space-y-4 min-w-0">
           <div className="card p-4 space-y-3">
             <div className="flex justify-between items-start gap-3">
-              <div><div className="font-semibold">{key}</div><p className="text-sm text-muted">{group?.description}</p>
+              <div><div className="font-semibold">{group?.name} <span className="font-mono text-xs text-muted font-normal">{key}</span></div><p className="text-sm text-muted">{group?.description}</p>
                 <p className="text-xs text-muted mt-1">Placeholders: {group?.placeholders.split(", ").map((p) => <code key={p} className="bg-slate-100 rounded px-1 mr-1">{`{{${p}}}`}</code>)}. The output JSON schema is fixed by the system.</p></div>
               <select className="input w-52" value={sel?.version} onChange={(e) => { const v = group!.versions.find((x) => x.version === +e.target.value)!; setSel(v); setSystem(v.system); setTemplate(v.template); }}>
                 {group?.versions.map((v) => <option key={v.version} value={v.version}>v{v.version}{v.active ? " (active)" : ""} · {v.created_by}</option>)}
@@ -87,7 +118,7 @@ export default function PromptStudio() {
           {key === "classify_ideas" && <ThemeEditor readOnly={!admin} />}
           {key === "score_phase1" && <DryRun system={system} template={template} />}
           {runFor != null && <NewRunModal open version={runFor} onClose={() => setRunFor(null)} onStarted={(r) => { setRunFor(null); nav(`/runs?ids=0,${r.id}`); }} />}
-          {(key === "score_phase1" || key === "eval_phase2") && <RubricEditor phase={key === "score_phase1" ? 1 : 2} readOnly={!admin} />}
+          {(key === "score_phase1" || key === "eval_phase2" || key === "eval_criterion" || key === "eval_summary") && <RubricEditor phase={key === "score_phase1" ? 1 : 2} readOnly={!admin} />}
         </div>
       </div>
     </div>
