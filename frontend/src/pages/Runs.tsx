@@ -12,20 +12,21 @@ export interface Run {
   reuse: boolean; status: string; job_id: number | null; scored: number; failed: number; created_by: string; created_at: string;
   finished_at: string | null; applied_at: string | null; applied_by: string;
 }
-interface PanelFit { ideas_with_reviews: number; spearman: number | null; mean_abs_gap: number | null; decided: number; tp: number; fp: number; fn: number; tn: number; precision: number | null; recall: number | null; accuracy: number | null }
-interface RunSummary { id: number; name: string; prompt_label: string; model: string; scored: number; mean: number | null; stdev: number | null; min: number | null; max: number | null; histogram: number[]; recommendations: Record<string, number>; top_n: number; cut_score: number | null; panel: PanelFit }
-interface Pair { a: number; b: number; common: number; spearman: number | null; mean_abs_diff: number | null; mean_diff: number | null; rec_agreement: number | null; top_n: number; top_overlap: number; entered_top: number[]; left_top: number[] }
-interface CmpIdea { id: number; project_id: string; title: string; cluster_label: string; status: string; panel_avg: number | null; decided: number | null; runs: Record<string, { score: number | null; recommendation: string } | null> }
-interface Compare { runs: RunSummary[]; pairs: Pair[]; ideas: CmpIdea[]; quota: number }
+export interface PanelFit { ideas_with_reviews: number; spearman: number | null; mean_abs_gap: number | null; decided: number; tp: number; fp: number; fn: number; tn: number; precision: number | null; recall: number | null; accuracy: number | null }
+export interface RunSummary { id: number; external?: boolean; name: string; prompt_label: string; model: string; scored: number; mean: number | null; stdev: number | null; min: number | null; max: number | null; histogram: number[]; recommendations: Record<string, number>; top_n: number; cut_score: number | null; panel: PanelFit }
+export interface Pair { a: number; b: number; common: number; spearman: number | null; mean_abs_diff: number | null; mean_diff: number | null; rec_agreement: number | null; top_n: number; top_overlap: number; entered_top: number[]; left_top: number[] }
+export interface CmpIdea { id: number; project_id: string; title: string; cluster_label: string; status: string; panel_avg: number | null; decided: number | null; runs: Record<string, { score: number | null; recommendation: string } | null> }
+export interface Compare { runs: RunSummary[]; pairs: Pair[]; ideas: CmpIdea[]; quota: number }
 
-const pct = (v: number | null | undefined) => (v == null ? "–" : `${Math.round(v * 100)}%`);
-const fx = (v: number | null | undefined, d = 2) => (v == null ? "–" : v.toFixed(d));
+export const pct = (v: number | null | undefined) => (v == null ? "–" : `${Math.round(v * 100)}%`);
+export const fx = (v: number | null | undefined, d = 2) => (v == null ? "–" : v.toFixed(d));
 
 export default function Runs() {
   const { user } = useAuth();
   const admin = canReview(user);  // run, compare and make live
   const canDelete = isAdmin(user);
   const [runs, setRuns] = useState<Run[] | null>(null);
+  const [ext, setExt] = useState<{ id: number; name: string; kind: string; filename: string; ideas_matched: number; rows: number; created_by: string; created_at: string }[]>([]);
   const [sp, setSp] = useSearchParams();
   const sel = useMemo(() => (sp.get("ids") ?? "0").split(",").filter(Boolean).map(Number), [sp]);
   const setSel = (ids: number[]) => setSp(ids.length ? { ids: ids.join(",") } : {}, { replace: true });
@@ -36,7 +37,7 @@ export default function Runs() {
   const active = runs?.find((r) => r.status === "queued" || r.status === "running");
   const job = useJob(active?.job_id ?? null, () => load());
   const load = useCallback(() => api.get<Run[]>("/api/runs").then(setRuns).catch((e) => setErr(e.message)), []);
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { load(); api.get<typeof ext>("/api/external").then(setExt).catch(() => {}); }, [load]);
   useEffect(() => {
     if (!sel.length) { setCmp(null); return; }
     api.get<Compare>(`/api/runs/compare?ids=${sel.join(",")}`).then(setCmp).catch((e) => setErr(e.message));
@@ -58,7 +59,7 @@ export default function Runs() {
     <div className="p-5 space-y-4 max-w-[1500px]">
       <div className="flex items-end justify-between gap-3 flex-wrap">
         <div><h1 className="text-xl font-semibold">Scoring runs</h1>
-          <p className="text-sm text-muted">Re-score ideas with a different prompt version without touching the live scores, then compare runs with each other and with the panel's own decisions. When a run looks better, make it live.</p></div>
+          <p className="text-sm text-muted">Re-score ideas with a different prompt version without touching the live scores, then compare runs with each other and with the panel's own decisions. When a run looks better, make it live. Scores imported from other systems (<Link className="underline" to="/external">External reviews</Link>) can be compared here too.</p></div>
         {admin && <button className="btn-primary" disabled={!!active} onClick={() => setNewRun(true)}>+ New run</button>}
       </div>
       {active && <JobProgress job={job} />}
@@ -88,6 +89,18 @@ export default function Runs() {
                   {canDelete && r.status !== "running" && r.status !== "queued" && <button className="btn-ghost !text-xs !text-rose-700" onClick={() => remove(r)}>Delete</button>}
                 </td>
               </tr>))}
+            {ext.map((x) => (
+              <tr key={`x${x.id}`} className="border-b border-line align-top bg-amber-50/30">
+                <td className="pl-3 pt-2.5"><input type="checkbox" checked={sel.includes(-x.id)} onChange={() => toggle(-x.id)} /></td>
+                <td className="py-2 font-medium">{x.name}<span className="chip bg-amber-100 text-amber-800 ml-1.5">external</span>
+                  <div className="text-xs text-muted font-normal">{x.filename}</div></td>
+                <td className="text-xs pt-2.5 text-muted">imported</td>
+                <td className="text-xs pt-2.5">{x.kind === "ai" ? "Other AI" : x.kind === "human" ? "Human review" : "Other"}</td>
+                <td className="tabular-nums pt-2.5">{x.ideas_matched}</td>
+                <td className="text-xs pt-2.5">done</td>
+                <td className="text-xs text-muted pt-2.5">{fmtDate(x.created_at)} · {x.created_by}</td>
+                <td className="text-right pr-2 pt-1.5"><Link className="btn-ghost !text-xs" to={`/external?source=${x.id}`}>Details</Link></td>
+              </tr>))}
             {runs.length === 0 && <tr><td colSpan={8} className="p-4 text-sm text-muted">No runs yet. {admin ? "Start one with + New run, or from Prompt Studio after editing the scoring prompt." : ""}</td></tr>}
           </tbody>
         </table>
@@ -99,7 +112,7 @@ export default function Runs() {
   );
 }
 
-function CompareView({ c }: { c: Compare }) {
+export function CompareView({ c }: { c: Compare }) {
   const [sortBy, setSortBy] = useState<"move" | "title">("move");
   const [onlyMoved, setOnlyMoved] = useState(false);
   const name = (id: number) => c.runs.find((r) => r.id === id)?.name ?? `Run ${id}`;

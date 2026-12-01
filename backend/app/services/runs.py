@@ -2,6 +2,7 @@
 runs with each other and with the panel's judgement, then promote the best run to live.
 
 Run id 0 is the virtual "Live" run: the scores currently shown everywhere in the app.
+Negative ids are external sources (scores imported from another review system): -3 = source 3.
 """
 from __future__ import annotations
 
@@ -15,8 +16,8 @@ from sqlalchemy.orm import Session
 from .. import concurrency, settings_store
 from ..db import SessionLocal
 from ..llm.factory import get_llm
-from ..models import AIAssessment, Idea, PromptVersion, ScoringRun, now
-from . import jobs, panel, phase1, prompts
+from ..models import AIAssessment, ExternalSource, Idea, PromptVersion, ScoringRun, now
+from . import external, jobs, panel, phase1, prompts
 
 log = logging.getLogger(__name__)
 LIVE = 0
@@ -106,7 +107,9 @@ def job_scoring_run(ctx: jobs.JobContext) -> dict:
 
 # ---------------- reading runs ----------------
 def run_scores(db: Session, run_id: int) -> dict[int, dict]:
-    """{idea_id: {"score", "recommendation", "scores": {crit: n}}} for one run (0 = live)."""
+    """{idea_id: {"score", "recommendation", "scores": {crit: n}}} for one run (0 = live, <0 = external source)."""
+    if run_id < 0:
+        return external.source_scores(db, -run_id)
     if run_id == LIVE:
         out = {}
         for i in db.scalars(select(Idea).where(Idea.ai_score.is_not(None), Idea.status != "WITHDRAWN")):
@@ -168,6 +171,8 @@ def compare(db: Session, run_ids: list[int]) -> dict:
     stats = panel.panel_stats(db, 1)
     ideas = {i.id: i for i in db.scalars(select(Idea).where(Idea.status != "WITHDRAWN"))}
     runs_meta = {r.id: r for r in db.scalars(select(ScoringRun).where(ScoringRun.id.in_(run_ids)))}
+    ext_meta = {-s.id: s for s in db.scalars(select(ExternalSource).where(
+        ExternalSource.id.in_([-r for r in run_ids if r < 0])))}
     data = {rid: run_scores(db, rid) for rid in run_ids}
     # ground truth from the panel: human decisions and submitted review averages
     decided = {iid: DECIDED[i.status] for iid, i in ideas.items() if i.status in DECIDED}
@@ -190,10 +195,13 @@ def compare(db: Session, run_ids: list[int]) -> dict:
         fn = sum(1 for k in common_d if k not in top and decided[k] == 1)
         tn = sum(1 for k in common_d if k not in top and decided[k] == 0)
         meta = runs_meta.get(rid)
+        ext = ext_meta.get(rid)
         summaries.append({
-            "id": rid, "name": "Live scores" if rid == LIVE else meta.name if meta else f"Run {rid}",
-            "prompt_label": "" if rid == LIVE else meta.prompt_label if meta else "",
-            "model": "" if rid == LIVE else meta.model if meta else "",
+            "id": rid, "external": rid < 0,
+            "name": "Live scores" if rid == LIVE else ext.name if ext else meta.name if meta
+            else f"External {-rid}" if rid < 0 else f"Run {rid}",
+            "prompt_label": "external" if rid < 0 else "" if rid == LIVE else meta.prompt_label if meta else "",
+            "model": "" if rid <= LIVE else meta.model if meta else "",
             "scored": len(sc), "mean": round(statistics.fmean(vals), 1) if vals else None,
             "stdev": round(statistics.pstdev(vals), 1) if len(vals) > 1 else None,
             "min": round(min(vals), 1) if vals else None, "max": round(max(vals), 1) if vals else None,
@@ -219,6 +227,7 @@ def compare(db: Session, run_ids: list[int]) -> dict:
                       and data[a][k]["score"] is not None and data[b][k]["score"] is not None]
             xa = [data[a][k]["score"] for k in common]
             xb = [data[b][k]["score"] for k in common]
+            with_rec = [k for k in common if data[a][k]["recommendation"] and data[b][k]["recommendation"]]
             n_top = quota or max(1, round(len(common) * 0.2))
             ta = _top({k: data[a][k] for k in common}, n_top)
             tb = _top({k: data[b][k] for k in common}, n_top)
@@ -227,7 +236,7 @@ def compare(db: Session, run_ids: list[int]) -> dict:
                 "mean_abs_diff": round(statistics.fmean(abs(p - q) for p, q in zip(xa, xb)), 1) if common else None,
                 "mean_diff": round(statistics.fmean(q - p for p, q in zip(xa, xb)), 1) if common else None,
                 "rec_agreement": round(sum(data[a][k]["recommendation"] == data[b][k]["recommendation"]
-                                           for k in common) / len(common), 3) if common else None,
+                                           for k in with_rec) / len(with_rec), 3) if with_rec else None,
                 "top_n": n_top, "top_overlap": len(ta & tb),
                 "entered_top": sorted(tb - ta), "left_top": sorted(ta - tb),
             })
