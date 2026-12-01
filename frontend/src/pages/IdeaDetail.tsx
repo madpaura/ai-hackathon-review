@@ -3,7 +3,8 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { PolarAngleAxis, PolarGrid, PolarRadiusAxis, Radar, RadarChart, ResponsiveContainer, Tooltip } from "recharts";
 import { api } from "../api";
 import { canReview, useAuth } from "../auth";
-import { AuthImage, ErrorNote, Markdown, Modal, RecBadge, RelevanceBadge, ScoreBar, Spinner, StatusBadge, TierBadge, fmtDate } from "../components/ui";
+import { AuthImage, ErrorNote, JobProgress, Markdown, Modal, RecBadge, RelevanceBadge, ScoreBar, Spinner, StatusBadge, TierBadge, fmtDate, useJob } from "../components/ui";
+import { Dossier } from "../components/Dossier";
 import type { AttachmentSummary, Criterion, CritScore, IdeaDetail as Detail, ImageAsset, Review } from "../types";
 
 const TABS = ["Overview", "AI Assessment", "Wiki & Documents", "Similar", "Review", "Final Round", "Timeline", "Ask AI"] as const;
@@ -329,6 +330,7 @@ function Assessment({ d }: { d: Detail }) {
         <ListBox title="Unsupported claims" items={d.claims_unsupported} tone="text-orange-700" />
       </div>
       <ListBox title="Questions to ask the team" items={d.questions} />
+      {d.external?.length > 0 && <ExternalScores d={d} />}
       {d.pipeline_error && <ErrorNote error={`Pipeline: ${d.pipeline_error}`} />}
       <div className="card p-4">
         <div className="label">Scoring history</div>
@@ -336,6 +338,29 @@ function Assessment({ d }: { d: Detail }) {
           {hist.map((h) => <tr key={h.id} className="border-b border-line"><td className="py-1.5">{fmtDate(h.created_at)}</td><td>{h.prompt_version}{h.dry_run && " (dry run)"}</td><td className="text-muted">{h.model}</td><td className="tabular-nums">{h.score}</td><td><RecBadge rec={h.recommendation} /></td></tr>)}
         </tbody></table>
       </div>
+    </div>
+  );
+}
+
+function ExternalScores({ d }: { d: Detail }) {
+  const name = (k: string) => d.criteria["1"].find((c) => c.key === k)?.name ?? k;
+  return (
+    <div className="card p-4 space-y-3">
+      <div className="label">Other review systems <Link className="normal-case font-normal text-brand-700 hover:underline ml-1" to="/external">compare all →</Link></div>
+      {d.external.map((x) => (
+        <div key={x.source_id} className="border-b border-line last:border-0 pb-2">
+          <div className="flex items-center gap-3 flex-wrap text-sm">
+            <Link className="font-medium text-brand-700 hover:underline" to={`/external?source=${x.source_id}`}>{x.name}</Link>
+            <span className="chip bg-slate-100 text-slate-700">{x.kind === "ai" ? "AI" : x.kind === "human" ? "human" : "other"}</span>
+            <span className="tabular-nums">{x.score ?? "–"}<span className="text-muted text-xs"> /100</span></span>
+            {x.recommendation && <RecBadge rec={x.recommendation} />}
+            {d.ai_score != null && x.score != null && <span className={`text-xs ${Math.abs(x.score - d.ai_score) >= 15 ? "text-orange-700 font-semibold" : "text-muted"}`}>
+              {x.score - d.ai_score > 0 ? "+" : ""}{(x.score - d.ai_score).toFixed(1)} vs our AI</span>}
+          </div>
+          {Object.keys(x.criteria).length > 0 && <div className="text-xs text-muted mt-1">{Object.entries(x.criteria).map(([k, v]) => `${name(k)} ${v}`).join(" · ")}</div>}
+          {x.rows.filter((r) => r.comment || r.reviewer).map((r, k) => (
+            <div key={k} className="text-xs mt-1"><span className="text-muted">{r.reviewer || "Comment"}{x.rows.length > 1 && r.raw_score ? ` (${r.raw_score})` : ""}:</span> {r.comment}</div>))}
+        </div>))}
     </div>
   );
 }
@@ -596,60 +621,27 @@ function FinalPanel({ d, onChange }: { d: Detail; onChange: () => void }) {
   const inPhase2 = ["SHORTLISTED", "AWAITING_FINAL", "FINAL_SUBMITTED", "AI_EVALUATED", "IN_FINAL_REVIEW", "WINNER", "FINALIST", "NOT_SELECTED"].includes(d.status);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [jobId, setJobId] = useState<number | null>(null);
+  const job = useJob(jobId, () => onChange());
   if (!inPhase2) return <div className="card p-5 text-muted">This idea is not in the final round. Shortlist it first.</div>;
   const p2 = d.attachments.filter((a) => a.phase === 2);
-  const prof = d.code_profile as Record<string, unknown>;
   async function evaluate() {
     setBusy(true); setErr(null);
-    try { await api.post("/api/pipeline/phase2", { idea_ids: [d.id], force: true }); setTimeout(onChange, 2500); } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
+    try { const r = await api.post<{ job_id: number }>("/api/pipeline/phase2", { idea_ids: [d.id] }); setJobId(r.job_id); } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
   }
   return (
     <div className="space-y-4">
       {canReview(user) && <FinalSubmissionForm d={d} onDone={onChange} />}
       <div className="card p-4">
         <div className="flex items-center justify-between"><div className="label">Final artifacts ({p2.length})</div>
-          {canReview(user) && <button className="btn-primary" disabled={busy || !p2.length} onClick={evaluate}>{busy ? "Starting…" : "Run evaluator agent"}</button>}</div>
+          {canReview(user) && <button className="btn-primary" disabled={busy || !p2.length || (!!job && job.status !== "done" && job.status !== "failed")} onClick={evaluate} title="Runs every step; steps whose inputs did not change are reused">{busy ? "Starting…" : "Evaluate this submission"}</button>}</div>
+        {job && job.status !== "done" && <JobProgress job={job} />}
         {p2.map((a) => <AttachmentRow key={a.id} a={a} ideaId={d.id} onOpen={() => {}} onChange={onChange} />)}
         {d.video_url && <p className="text-sm mt-2">Demo video: <a className="text-brand-700 underline" href={d.video_url} target="_blank" rel="noreferrer">{d.video_url}</a></p>}
         {d.repo_url && <p className="text-sm">Repository: <span className="font-mono text-xs">{d.repo_url}</span></p>}
         <ErrorNote error={err} />
       </div>
-      {d.p2_scores && Object.keys(d.p2_scores).length > 0 && (
-        <>
-          <div className="grid lg:grid-cols-3 gap-4">
-            <div className="card p-5 lg:col-span-2">
-              <div className="flex justify-between mb-2"><div className="font-semibold">Evaluator scorecard</div><ScoreBar value={d.p2_ai_score} /></div>
-              <p className="text-sm text-slate-700 mb-3">{d.p2_summary}</p>
-              <CritTable crits={d.criteria["2"]} scores={d.p2_scores} />
-            </div>
-            <div className="card p-4"><ScoreRadar crits={d.criteria["2"]} scores={d.p2_scores} /></div>
-          </div>
-          <div className="grid md:grid-cols-3 gap-4">
-            <ListBox title="Strengths" items={d.p2_strengths} />
-            <ListBox title="Weaknesses" items={d.p2_weaknesses} />
-            <ListBox title="Risks" items={d.p2_risks} tone="text-rose-700" />
-          </div>
-          <div className="card p-4">
-            <div className="label">Promised (Phase 1) vs delivered</div>
-            <table className="w-full text-sm"><tbody>{d.p2_promise_check.map((p, i) => (
-              <tr key={i} className="border-b border-line align-top"><td className="py-2 pr-3 w-1/3">{p.promise}</td>
-                <td className="py-2 w-32"><span className={`chip ${p.status === "DELIVERED" ? "bg-emerald-100 text-emerald-800" : p.status === "PARTIAL" ? "bg-amber-100 text-amber-800" : "bg-rose-100 text-rose-800"}`}>{p.status}</span></td>
-                <td className="py-2 text-slate-600">{p.evidence}</td></tr>))}</tbody></table>
-          </div>
-        </>
-      )}
-      {prof && Object.keys(prof).length > 0 && (
-        <div className="card p-4">
-          <div className="label">Static code profile (code is never executed)</div>
-          {prof.error ? <ErrorNote error={String(prof.error)} /> : (
-            <div className="grid sm:grid-cols-3 lg:grid-cols-6 gap-3 text-sm">
-              {[["Files", prof.files], ["Lines of code", prof.loc], ["Modules", prof.module_count], ["Test files", prof.test_files], ["Test ratio", prof.test_ratio], ["TODOs", prof.todo_count],
-                ["README", prof.has_readme ? "yes" : "no"], ["CI", prof.has_ci ? "yes" : "no"], ["Docker", prof.has_docker ? "yes" : "no"], ["License", prof.license || "none"],
-                ["Languages", Object.keys((prof.languages as object) || {}).join(", ")], ["Secrets found", ((prof.secrets_found as unknown[]) || []).length]].map(([k, v]) => (
-                  <div key={String(k)}><div className="text-xs text-muted">{String(k)}</div><div className="font-medium">{String(v ?? "–")}</div></div>))}
-            </div>)}
-        </div>
-      )}
+      {d.status !== "SHORTLISTED" && d.status !== "AWAITING_FINAL" && <Dossier key={d.p2_ai_score ?? 0} ideaId={d.id} crits={d.criteria["2"]} />}
       {d.status !== "SHORTLISTED" && d.status !== "AWAITING_FINAL" && <ReviewPanel d={d} phase={2} onSaved={onChange} />}
     </div>
   );

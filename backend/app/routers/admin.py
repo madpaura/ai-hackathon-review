@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import statistics
+from datetime import datetime
 import tempfile
 import uuid
 from collections import Counter
@@ -21,7 +22,7 @@ from ..llm.base import LLMError
 from ..llm.factory import PROVIDERS, build_provider
 from ..models import (AuditEvent, Criterion, Idea, ImportBatch, Job, JobLog, LLMUsage, PromptVersion, Review,
                       ReviewAssignment, SavedView, Transition, User)
-from ..services import cleanup, export, extract, ingest, jobs, panel, phase1, prompts
+from ..services import cleanup, export, extract, finals, ingest, jobs, panel, phase1, prompts
 from ..services.extract import docling_available
 
 router = APIRouter(prefix="/api", tags=["admin"])
@@ -200,11 +201,13 @@ def run_pipeline(kind: str, body: PipelineIn, user: User = Depends(require_revie
     if body.scope not in phase1.SCOPES:
         raise HTTPException(400, f"scope must be one of {', '.join(phase1.SCOPES)}")
     params = body.model_dump()
-    if kind == "phase1":
-        try:
+    try:
+        if kind == "phase1":
             params["steps"] = phase1.normalize_steps(body.steps)
-        except ValueError as e:
-            raise HTTPException(400, str(e)) from e
+        elif kind == "phase2":
+            params["steps"] = finals.normalize_steps(body.steps)
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
     job = jobs.submit(kinds[kind], params, user.username)
     return {"job_id": job.id}
 
@@ -369,6 +372,26 @@ def put_app_settings(body: dict, db: Session = Depends(get_db), user: User = Dep
     for k in ("mineru_command", "custom_command"):
         if body.get(k) and ("{input}" not in body[k]):
             raise HTTPException(400, f"{k} must contain {{input}}")
+    if body.get("stt_engine") not in (None, "auto", "faster-whisper", "openai", "off", "mock"):
+        raise HTTPException(400, "stt_engine must be auto, faster-whisper, openai or off")
+    if body.get("eval_mode") not in (None, "per_criterion", "single"):
+        raise HTTPException(400, "eval_mode must be per_criterion or single")
+    for k, lo, hi in (("final_ai_weight", 0, 1), ("disagreement_gap", 0, 100), ("final_min_reviews", 0, 20),
+                      ("video_max_frames", 1, 200), ("video_scene_threshold", 0.01, 1), ("code_read_budget", 5000, 2_000_000),
+                      ("code_max_modules", 1, 50)):
+        if body.get(k) is not None:
+            try:
+                v = float(body[k])
+            except (TypeError, ValueError) as e:
+                raise HTTPException(400, f"{k} must be a number") from e
+            if not lo <= v <= hi:
+                raise HTTPException(400, f"{k} must be between {lo} and {hi}")
+    for k in ("hackathon_start", "hackathon_end"):
+        if body.get(k):
+            try:
+                datetime.fromisoformat(str(body[k]))
+            except ValueError as e:
+                raise HTTPException(400, f"{k} must be a date like 2026-03-01") from e
     if "custom_http_auth" in body:
         settings_store.set_secret(db, "custom_http_auth", body.pop("custom_http_auth") or "")
     settings_store.set_many(db, body)

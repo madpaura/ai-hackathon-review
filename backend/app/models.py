@@ -120,6 +120,14 @@ class Idea(Base):
     p2_risks: Mapped[list] = mapped_column(JSON, default=list)
     p2_rank: Mapped[int | None] = mapped_column(Integer, nullable=True)
     p2_prompt_version: Mapped[str] = mapped_column(String(40), default="")
+    # ---- final-round curation (see services/finals.py) ----
+    p2_state: Mapped[dict] = mapped_column(JSON, default=dict)     # {step: {hash, status, error, at}}
+    p2_health: Mapped[list] = mapped_column(JSON, default=list)    # [{level, artifact, message}]
+    p2_media: Mapped[dict] = mapped_column(JSON, default=dict, deferred=True)     # video probe, transcript segments, timeline
+    p2_code: Mapped[dict] = mapped_column(JSON, default=dict, deferred=True)      # outline, AI usage, git, selection, wikis
+    p2_dossier: Mapped[dict] = mapped_column(JSON, default=dict, deferred=True)   # assembled evaluation file for reviewers
+    p2_flags: Mapped[list] = mapped_column(JSON, default=list)     # integrity / consistency flags
+    p2_confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
 
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
@@ -200,6 +208,70 @@ class ScoringRun(Base):
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     applied_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     applied_by: Mapped[str] = mapped_column(String(80), default="")
+
+
+class Evidence(Base):
+    """One citable piece of a final submission: a code range, a slide, a stretch of the video, a video frame."""
+    __tablename__ = "evidence"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    idea_id: Mapped[int] = mapped_column(ForeignKey("ideas.id", ondelete="CASCADE"), index=True)
+    attachment_id: Mapped[int | None] = mapped_column(ForeignKey("attachments.id", ondelete="SET NULL"), nullable=True)
+    kind: Mapped[str] = mapped_column(String(20))  # code | doc | speech | frame | form | fact
+    locator: Mapped[str] = mapped_column(String(300), default="")  # "src/app.py:10-60" | "Slide 3" | "02:15-02:45"
+    ref: Mapped[dict] = mapped_column(JSON, default=dict)  # {path,start,end} | {page} | {t,t_end,image_id}
+    title: Mapped[str] = mapped_column(String(300), default="")
+    text: Mapped[str] = mapped_column(Text, default="")
+
+
+class Claim(Base):
+    """Something the team says their solution does, checked against the evidence."""
+    __tablename__ = "claims"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    idea_id: Mapped[int] = mapped_column(ForeignKey("ideas.id", ondelete="CASCADE"), index=True)
+    text: Mapped[str] = mapped_column(Text)
+    category: Mapped[str] = mapped_column(String(40), default="feature")  # feature | metric | ai_usage | integration | other
+    source: Mapped[str] = mapped_column(String(40), default="")  # form | deck | video
+    # demonstrated_and_implemented | implemented_not_shown | shown_not_found | claimed_only | contradicted
+    status: Mapped[str] = mapped_column(String(40), default="unchecked")
+    explanation: Mapped[str] = mapped_column(Text, default="")
+    evidence_ids: Mapped[list] = mapped_column(JSON, default=list)
+
+
+class ExternalSource(Base):
+    """Scores for the same projects from another review system, imported from a spreadsheet."""
+    __tablename__ = "external_sources"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(120))
+    kind: Mapped[str] = mapped_column(String(20), default="ai")  # ai | human | other
+    notes: Mapped[str] = mapped_column(Text, default="")
+    filename: Mapped[str] = mapped_column(String(400), default="")
+    headers: Mapped[list] = mapped_column(JSON, default=list)
+    mapping: Mapped[dict] = mapped_column(JSON, default=dict)  # {field: header}
+    options: Mapped[dict] = mapped_column(JSON, default=dict)  # scales, recommendation value map
+    rows: Mapped[int] = mapped_column(Integer, default=0)
+    created_by: Mapped[str] = mapped_column(String(80), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
+
+
+class ExternalScore(Base):
+    """One row of an external source; idea_id is empty while the row is not matched to an idea."""
+    __tablename__ = "external_scores"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    source_id: Mapped[int] = mapped_column(ForeignKey("external_sources.id", ondelete="CASCADE"), index=True)
+    idea_id: Mapped[int | None] = mapped_column(ForeignKey("ideas.id", ondelete="SET NULL"), nullable=True,
+                                                index=True)
+    row_no: Mapped[int] = mapped_column(Integer, default=0)  # spreadsheet row (header = 1)
+    key: Mapped[str] = mapped_column(String(400), default="")  # how the row identifies the project
+    match_method: Mapped[str] = mapped_column(String(40), default="")
+    raw_score: Mapped[str] = mapped_column(String(80), default="")
+    score: Mapped[float | None] = mapped_column(Float, nullable=True)  # normalised 0-100
+    rank: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    raw_recommendation: Mapped[str] = mapped_column(String(200), default="")
+    recommendation: Mapped[str] = mapped_column(String(40), default="")  # SHORTLIST | CONSIDER | REJECT | ""
+    reviewer: Mapped[str] = mapped_column(String(200), default="")
+    comment: Mapped[str] = mapped_column(Text, default="")
+    criteria: Mapped[dict] = mapped_column(JSON, default=dict)  # {criterion_key: 1-10}
+    raw: Mapped[dict] = mapped_column(JSON, default=dict)
 
 
 class ReviewAssignment(Base):

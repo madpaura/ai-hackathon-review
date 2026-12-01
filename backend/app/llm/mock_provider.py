@@ -81,6 +81,17 @@ class MockProvider(LLMProvider):
             return self._result(self._doc_wiki(ctx.get("filename", "document"), ctx.get("text", "")))
         if task == "idea_wiki":
             return self._result(self._idea_wiki(ctx.get("fields", {}), ctx.get("doc_wikis", [])))
+        if task == "code_module":
+            names = re.findall(r"^\s*\d+\s+(?:async\s+)?(?:def|class|function|func)\s+(\w+)", ctx.get("code", ""), re.M)
+            return self._result(f"**{ctx.get('module', 'module')}** (mock summary): defines "
+                                f"{', '.join(dict.fromkeys(names)) or 'no named functions'}.")
+        if task == "code_wiki":
+            mods = ctx.get("modules") or []
+            ai = ", ".join((ctx.get("ai_usage") or {}).keys()) or "none detected"
+            prof = ctx.get("profile") or {}
+            return self._result("## What it does\n(mock) " + "; ".join(m["module"] for m in mods) +
+                                f"\n\n## AI usage\n{ai}\n\n## Engineering quality\n{prof.get('test_files', 0)} test files, "
+                                f"{prof.get('loc', 0)} lines.")
         if task == "ask":
             q = ctx.get("question", "")
             sents = _sentences(ctx.get("text", ""))
@@ -140,6 +151,8 @@ class MockProvider(LLMProvider):
                 {"cluster_id": int(cid), "label": " / ".join(w.title() for w in _keywords(txt, 3)) or f"Cluster {cid}",
                  "description": "Ideas mentioning " + ", ".join(_keywords(txt, 6))}
                 for cid, txt in ctx.get("clusters", {}).items()]}
+        elif task in _FINALS:
+            data = _FINALS[task](ctx)
         else:
             data = _fill(schema)
         return self._result(json.dumps(data), data)
@@ -251,3 +264,81 @@ def _mock_classify(iid: int, card: str, taxonomy: list[dict]) -> dict:
     return {"id": iid, "category": best[1], "secondary": second[1] if second[0] >= max(2, best[0] - 1) else "",
             "confidence": round(min(0.95, 0.35 + 0.1 * best[0]), 2),
             "reason": f"Shares {best[0]} key terms with this theme (mock heuristic)."}
+
+
+# ---------------- final round (finals.py) ----------------
+def _m_select(ctx: dict) -> dict:
+    files = ctx.get("files") or []
+    ai = [p for v in (ctx.get("ai_usage") or {}).values() for p in v if p in files]
+    pick = list(dict.fromkeys(ai + [f for f in files if not re.search(r"test", f)]))[:8]
+    return {"files": [{"path": p, "reason": "uses AI" if p in ai else "core module (mock)"} for p in pick]}
+
+
+def _m_timeline(ctx: dict) -> dict:
+    frames, segs = ctx.get("frames") or [], ctx.get("segments") or []
+    dur = float(ctx.get("duration") or 0)
+    pts = sorted({0.0, *[float(f["t"]) for f in frames]})
+    out = []
+    for k, t in enumerate(pts):
+        end = pts[k + 1] if k + 1 < len(pts) else max(dur, t)
+        said = " ".join(s["text"] for s in segs if t <= s["start"] < end)[:160]
+        kind = "live_demo" if re.search(r"(?i)\b(click|run|upload|result|now|here)\b", said) else "talking"
+        out.append({"start": t, "end": end, "type": kind, "summary": said or "(mock) on-screen content",
+                    "features_shown": _keywords(said, 3) if kind == "live_demo" else []})
+    live = sum(o["type"] == "live_demo" for o in out)
+    return {"segments": out, "summary": f"(mock) {len(out)} segments, {live} showing the product.",
+            "working_system_shown": "yes" if live >= 2 else "partly" if live else "unclear"}
+
+
+def _m_claims(ctx: dict) -> dict:
+    out = []
+    for src, key in (("form", "phase1"), ("deck", "deck"), ("video", "video")):
+        for snt in _sentences(ctx.get(key) or ""):
+            if re.search(r"\d|(?i:\b(ai|llm|model|automat\w*|integrat\w*|api|classif\w*|predict\w*)\b)", snt):
+                cat = "metric" if re.search(r"\d+\s*(%|hours|minutes|x\b)", snt) else \
+                    "ai_usage" if re.search(r"(?i)\b(ai|llm|model|classif\w*|predict\w*)\b", snt) else "feature"
+                out.append({"text": snt[:200], "category": cat, "source": src})
+            if len([o for o in out if o["source"] == src]) >= 4:
+                break
+    return {"claims": out[:12]}
+
+
+def _m_verify(ctx: dict) -> dict:
+    res = []
+    for c in ctx.get("claims") or []:
+        kinds = {e["kind"] for e in c.get("evidence") or []}
+        code, shown = "code" in kinds, bool(kinds & {"frame", "speech"})
+        status = "demonstrated_and_implemented" if code and shown else "implemented_not_shown" if code else \
+            "shown_not_found" if shown else "claimed_only"
+        res.append({"claim_id": c["id"], "status": status, "explanation": f"(mock) evidence kinds: {sorted(kinds) or 'none'}",
+                    "evidence_ids": [e["id"] for e in (c.get("evidence") or [])[:3]]})
+    return {"results": res}
+
+
+def _m_criterion(ctx: dict) -> dict:
+    ev = ctx.get("evidence") or []
+    kinds = Counter(e["kind"] for e in ev)
+    crit = ctx.get("criterion") or {}
+    prof = ctx.get("profile") or {}
+    base = 3 + min(kinds["code"], 4) * 0.6 + min(kinds["frame"] + kinds["speech"], 4) * 0.4 + min(kinds["doc"], 3) * 0.2
+    if crit.get("key") == "code_quality":
+        base += min(prof.get("test_files", 0), 4) * 0.4
+    score = max(1, min(10, round(base + ((_h(ctx.get("salt", "") + crit.get("key", "")) % 100) / 100 - 0.5))))
+    return {"score": score, "rationale": f"(mock) {dict(kinds)} evidence items found for {crit.get('name', '')}.",
+            "evidence_ids": [e["id"] for e in ev[:3]], "missing_evidence": "" if ev else "No evidence found",
+            "confidence": round(min(0.9, 0.3 + 0.07 * len(ev)), 2)}
+
+
+def _m_summary(ctx: dict) -> dict:
+    scores = ctx.get("scores") or {}
+    top = sorted(scores.items(), key=lambda kv: -kv[1]["score"])
+    total = ctx.get("total") or 0
+    return {"summary": f"(mock) Weighted AI score {total}.", "strengths": [f"{k}: {v['score']}/10" for k, v in top[:2]],
+            "weaknesses": [f"{k}: {v['score']}/10" for k, v in top[-2:]], "risks": [],
+            "questions": ["Which parts of the demo run on live data?", "How was the accuracy figure measured?"],
+            "recommendation": "WINNER" if total >= 80 else "FINALIST" if total >= 55 else "NOT_SELECTED",
+            "confidence": 0.5}
+
+
+_FINALS = {"code_select": _m_select, "video_timeline": _m_timeline, "claims_extract": _m_claims,
+           "claims_verify": _m_verify, "eval_criterion": _m_criterion, "eval_summary": _m_summary}

@@ -3,7 +3,7 @@ import { useParams } from "react-router-dom";
 import { api } from "../api";
 import { Markdown } from "../components/ui";
 
-interface Art { id: number; filename: string; size_bytes: number; uploaded_at: string }
+interface Art { id: number; filename: string; size_bytes: number; uploaded_at: string; checks?: { level: string; message: string }[] }
 interface View {
   idea: { project_id: string; title: string; team: string; submitter_first_name: string; status: string };
   can_upload: boolean; reason: string; title: string; guidelines_md: string; links: { label: string; url: string }[];
@@ -179,7 +179,8 @@ function UploadCard({ kind, v, base, disabled, onDone, onError }: { kind: string
       <p className="text-xs text-muted">{spec.ext.join(" · ")} · max {v.max_mb[kind]} MB</p>
       <div className="flex-1 mt-3">
         {cur ? <div className="rounded-lg bg-emerald-50 border border-emerald-200 p-2 text-sm"><div className="font-medium truncate" title={cur.filename}>✓ {cur.filename}</div>
-          <div className="text-xs text-muted">{fmtSize(cur.size_bytes)} · {fmtWhen(cur.uploaded_at)}</div></div>
+          <div className="text-xs text-muted">{fmtSize(cur.size_bytes)} · {fmtWhen(cur.uploaded_at)}</div>
+          {cur.checks?.filter((c) => c.level !== "info").map((c, k) => <div key={k} className={`text-xs mt-1 ${c.level === "error" ? "text-rose-700" : "text-amber-700"}`}>{c.level === "error" ? "✕" : "!"} {c.message}</div>)}</div>
           : <div className="rounded-lg border-2 border-dashed border-line p-3 text-center text-xs text-muted">{disabled ? "Uploads closed" : "Drop a file here"}</div>}
       </div>
       {pct !== null && <div className="mt-2"><div className="h-2 rounded-full bg-slate-100 overflow-hidden"><div className="h-full bg-brand-500 transition-all" style={{ width: `${pct}%` }} /></div><div className="text-xs text-muted mt-0.5">Uploading… {pct}%</div></div>}

@@ -18,6 +18,7 @@ import Login from "./pages/Login";
 import Outbox from "./pages/Outbox";
 import PromptStudio from "./pages/PromptStudio";
 import Runs from "./pages/Runs";
+import External from "./pages/External";
 import { JobsPage } from "./pages/Admin";
 import Insights from "./pages/Insights";
 import PublicSubmit from "./pages/PublicSubmit";
@@ -46,6 +47,7 @@ createRoot(document.getElementById("root")!).render(
             <Route path="compare" element={<Compare />} />
             <Route path="prompts" element={<PromptStudio />} />
             <Route path="runs" element={<Runs />} />
+            <Route path="external" element={<External />} />
             <Route path="jobs" element={<JobsPage />} />
             <Route path="insights" element={<Insights />} />
             <Route path="import" element={<ImportPage />} />

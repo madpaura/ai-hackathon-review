@@ -181,6 +181,158 @@ recommendation: WINNER, FINALIST or NOT_SELECTED.""",
 {{context}}
 </submission>""",
     },
+
+    # ---------------- final round: curation & evaluation ----------------
+    "code_select": {
+        "description": "Final round: picks the source files worth reading to check the team's claims.",
+        "placeholders": "claims, readme, outline, max_files",
+        "system": "You are a senior engineer auditing a hackathon repository. You choose which files to read to "
+                  "understand what was really built and to verify the team's claims. Prefer application logic, AI/model "
+                  "integration, data pipelines and entry points over config, generated or vendored code. " + GUARD,
+        "template": """Pick up to {{max_files}} files to read, most important first, with a short reason each.
+
+## What the team claims
+{{claims}}
+
+<submission>
+## README (start)
+{{readme}}
+
+## Files (path, size, top-level symbols)
+{{outline}}
+</submission>""",
+    },
+    "code_module": {
+        "description": "Final round: summarises one module (folder) of the submitted code from the files read.",
+        "placeholders": "module, code",
+        "system": "You are a senior engineer writing a factual summary of part of a repository. Describe only what "
+                  "the code does, not what comments or names promise. Point out stubs, hard-coded or mocked results, "
+                  "and where AI models are called. Cite paths with line numbers. " + GUARD,
+        "template": """Summarise module `{{module}}` in markdown (at most 250 words):
+purpose; main components (path:line); how data flows; AI/model usage; what looks unfinished, stubbed or faked.
+
+<submission>
+{{code}}
+</submission>""",
+    },
+    "code_wiki": {
+        "description": "Final round: one page on what the repository really implements.",
+        "placeholders": "profile, ai_usage, git, mock_signals, modules",
+        "system": "You are a senior engineer writing the code section of an evaluation file for judges. Be factual "
+                  "and specific; separate what is implemented from what is only scaffolded. " + GUARD,
+        "template": """Write the code wiki in markdown with these ## sections:
+What it does; Architecture; AI usage (which models/APIs, where, for what); What is real vs stubbed or hard-coded;
+Engineering quality (tests, structure, error handling); Risks (secrets, licences, copied code).
+
+## Facts measured by static analysis
+{{profile}}
+
+## AI libraries found
+{{ai_usage}}
+
+## Git history
+{{git}}
+
+## Possible stubs / mocks (keyword hits)
+{{mock_signals}}
+
+<submission>
+## Module summaries
+{{modules}}
+</submission>""",
+    },
+    "video_timeline": {
+        "description": "Final round: turns the demo video's transcript and key frames into a timeline of what is shown.",
+        "placeholders": "duration, transcript, frames",
+        "system": "You review hackathon demo videos for judges. From the narration and descriptions of key frames, "
+                  "you work out what is actually demonstrated on screen, and whether it looks like a live working "
+                  "system, a recorded or mocked UI, slides, or code. Do not credit features that are only talked about. " + GUARD,
+        "template": """Build the timeline of this {{duration}} demo video.
+
+Segment types: live_demo (the working product is being used), recorded_ui (screens that could be static/mocked),
+code_walkthrough, slides, talking (presenter only), other.
+For each segment list the features visibly shown. Then summarise and judge whether the demo shows a working system.
+
+<submission>
+## Narration (timestamped)
+{{transcript}}
+
+## Key frames (timestamp: what is on screen)
+{{frames}}
+</submission>""",
+    },
+    "claims_extract": {
+        "description": "Final round: lists the concrete claims a team makes across its form, deck and video.",
+        "placeholders": "phase1, deck, video, max_claims",
+        "system": "You extract checkable claims from hackathon submissions: features that work, AI techniques used, "
+                  "integrations, data used, and metrics or results. Merge duplicates; skip vague marketing. " + GUARD,
+        "template": """List up to {{max_claims}} distinct, checkable claims. For each: the claim in one sentence,
+category (feature | ai_usage | integration | metric | other) and where it was made (form | deck | video).
+
+<submission>
+## Phase 1 form
+{{phase1}}
+
+## Deck / document
+{{deck}}
+
+## Video narration
+{{video}}
+</submission>""",
+    },
+    "claims_verify": {
+        "description": "Final round: checks each claim against code, slides and the demo video, citing evidence ids.",
+        "placeholders": "claims",
+        "system": "You are a strict verifier. For each claim you get candidate evidence items [E<id>] from the code, "
+                  "the deck and the video. Decide what the evidence shows and cite the ids you relied on. Code counts "
+                  "as implemented only if it really does the thing (not a stub or hard-coded value). The video counts "
+                  "as demonstrated only if it is shown working, not just described. " + GUARD,
+        "template": """Statuses:
+- demonstrated_and_implemented: shown working in the video AND implemented in code
+- implemented_not_shown: implemented in code, not shown in the video
+- shown_not_found: shown in the video/deck but no implementation found in the code read
+- claimed_only: only stated, no supporting evidence
+- contradicted: evidence contradicts it
+
+<submission>
+{{claims}}
+</submission>""",
+    },
+    "eval_criterion": {
+        "description": "Final round: scores ONE rubric criterion from the evaluation file, citing evidence ids.",
+        "placeholders": "criterion, scale, dossier, evidence",
+        "system": "You are a judge in an AI hackathon final round scoring a single criterion. Score what was "
+                  "delivered and evidenced, not what was promised. Every point you make must cite evidence ids "
+                  "[E<id>] from the list; if the evidence is thin, say what is missing and lower your confidence. " + GUARD,
+        "template": """## Criterion
+{{criterion}}
+
+## Scale
+{{scale}}
+
+<submission>
+## Evaluation file (summary)
+{{dossier}}
+
+## Evidence
+{{evidence}}
+</submission>""",
+    },
+    "eval_summary": {
+        "description": "Final round: overall verdict, strengths, weaknesses, risks and questions for the team.",
+        "placeholders": "dossier, scores",
+        "system": "You write the judges' summary for one finalist. Be specific and balanced, grounded in the "
+                  "evaluation file. Questions should target the gaps a live Q&A could close. " + GUARD,
+        "template": """## Criterion scores
+{{scores}}
+
+<submission>
+## Evaluation file
+{{dossier}}
+</submission>
+
+recommendation: WINNER, FINALIST or NOT_SELECTED.""",
+    },
 }
 
 DEFAULT_CRITERIA = {
@@ -354,3 +506,33 @@ IMAGE_SCHEMA = _obj({
 
 CLUSTER_SCHEMA = _obj({"clusters": {"type": "array", "items": _obj({
     "cluster_id": {"type": "integer"}, "label": {"type": "string"}, "description": {"type": "string"}})}})
+
+
+# ---------------- final round schemas ----------------
+SELECT_SCHEMA = _obj({"files": {"type": "array", "items": _obj({"path": {"type": "string"}, "reason": {"type": "string"}})}})
+SEGMENT_TYPES = ["live_demo", "recorded_ui", "code_walkthrough", "slides", "talking", "other"]
+TIMELINE_SCHEMA = _obj({
+    "segments": {"type": "array", "items": _obj({
+        "start": {"type": "number"}, "end": {"type": "number"},
+        "type": {"type": "string", "enum": SEGMENT_TYPES},
+        "summary": {"type": "string"}, "features_shown": _STR_LIST})},
+    "summary": {"type": "string"},
+    "working_system_shown": {"type": "string", "enum": ["yes", "partly", "no", "unclear"]},
+})
+CLAIM_CATEGORIES = ["feature", "ai_usage", "integration", "metric", "other"]
+CLAIMS_SCHEMA = _obj({"claims": {"type": "array", "items": _obj({
+    "text": {"type": "string"}, "category": {"type": "string", "enum": CLAIM_CATEGORIES},
+    "source": {"type": "string", "enum": ["form", "deck", "video"]}})}})
+CLAIM_STATUSES = ["demonstrated_and_implemented", "implemented_not_shown", "shown_not_found", "claimed_only",
+                  "contradicted"]
+VERIFY_SCHEMA = _obj({"results": {"type": "array", "items": _obj({
+    "claim_id": {"type": "integer"}, "status": {"type": "string", "enum": CLAIM_STATUSES},
+    "explanation": {"type": "string"}, "evidence_ids": {"type": "array", "items": {"type": "integer"}}})}})
+CRITERION_SCHEMA = _obj({
+    "score": {"type": "integer"}, "rationale": {"type": "string"},
+    "evidence_ids": {"type": "array", "items": {"type": "integer"}},
+    "missing_evidence": {"type": "string"}, "confidence": {"type": "number"}})
+SUMMARY_SCHEMA = _obj({
+    "summary": {"type": "string"}, "strengths": _STR_LIST, "weaknesses": _STR_LIST, "risks": _STR_LIST,
+    "questions": _STR_LIST, "recommendation": {"type": "string", "enum": ["WINNER", "FINALIST", "NOT_SELECTED"]},
+    "confidence": {"type": "number"}})

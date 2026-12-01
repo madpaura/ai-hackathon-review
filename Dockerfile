@@ -21,7 +21,7 @@ ARG WITH_DOCLING=0
 ARG http_proxy
 ARG https_proxy
 COPY secds-ca.crt /usr/local/share/ca-certificates/secds-ca.crt
-RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && update-ca-certificates && rm -rf /var/lib/apt/lists/*
+RUN apt-get update && apt-get install -y --no-install-recommends git ffmpeg ca-certificates && update-ca-certificates && rm -rf /var/lib/apt/lists/*
 ENV SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt
 WORKDIR /app
 COPY backend/requirements*.txt backend/

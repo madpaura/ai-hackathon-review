@@ -173,7 +173,14 @@ async def upload(token: str, artifact: str, request: Request, file: UploadFile =
     link, idea, cfg = _ctx(db, token)
     _require_open(link, idea, cfg)
     cl = request.headers.get("content-length")
-    await fr.save_upload(db, idea, link, artifact, file, int(cl) if cl and cl.isdigit() else None, cfg)
+    att = await fr.save_upload(db, idea, link, artifact, file, int(cl) if cl and cl.isdigit() else None, cfg)
+    db.commit()
+    # quick checks the team can act on before the deadline (no lock held, off the event loop)
+    from pathlib import Path
+    from starlette.concurrency import run_in_threadpool
+    from ..services.finals import check_file
+    checks = await run_in_threadpool(check_file, att.kind, Path(att.stored_path))
+    att.meta = {**(att.meta or {}), "checks": checks}
     db.commit()
     return _view(db, link, idea, cfg)
 

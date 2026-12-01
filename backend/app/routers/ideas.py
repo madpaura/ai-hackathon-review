@@ -18,7 +18,7 @@ from ..llm.factory import get_llm
 from ..models import (AIAssessment, Attachment, AuditEvent, Comment, Idea, ImageAsset, Notification, Review,
                       Transition, User)
 from ..services import attachments as att_svc
-from ..services import jobs, notify, panel, prompts, vision
+from ..services import external, jobs, notify, panel, prompts, vision
 from ..services.ingest import guess_kind, split_attachments
 from ..services.serialize import attachment_summary, blind_for, idea_row
 from ..state import ALLOWED, PHASE1_DECISIONS, PHASE2_STATES, PHASE2_VERDICTS, system_advance, transition
@@ -94,6 +94,7 @@ def idea_detail(idea_id: int, db: Session = Depends(get_db), user: User = Depend
         "criteria": {p: [{"key": c.key, "name": c.name, "weight": c.weight, "description": c.description}
                          for c in prompts.criteria(db, p)] for p in (1, 2)},
         "blind": blind,
+        "external": external.for_idea(db, idea.id),
         "assignees": [{"user_id": a.user_id, "username": a.user.username, "name": a.user.full_name,
                        "assigned_by": a.assigned_by, "created_at": a.created_at.isoformat()}
                       for a in assignments_by_idea(db, 1).get(idea.id, []) if a.user],

@@ -290,7 +290,7 @@ def artifacts_of(db: Session, idea: Idea) -> dict[str, dict | None]:
         t = (a.meta or {}).get("artifact")
         if t in out:
             out[t] = {"id": a.id, "filename": a.filename, "size_bytes": a.size_bytes,
-                      "uploaded_at": iso(a.created_at)}
+                      "uploaded_at": iso(a.created_at), "checks": (a.meta or {}).get("checks") or []}
     return out
 
 

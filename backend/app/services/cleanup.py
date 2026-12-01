@@ -59,6 +59,8 @@ def _remove_files(idea_ids: list[int]) -> None:
             d = (base / str(int(iid))).resolve()
             if root in d.parents and d.is_dir():
                 shutil.rmtree(d, ignore_errors=True)
+    for iid in idea_ids:  # code fingerprints used for cross-team similarity
+        (s.data_dir / "repos" / f"{int(iid)}.prints.json").unlink(missing_ok=True)
 
 
 def delete_ideas(db: Session, idea_ids: list[int], actor: User, reason: str) -> dict:

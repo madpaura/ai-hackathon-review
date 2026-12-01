@@ -9,6 +9,7 @@ const NAV = [
   { to: "/compare", label: "Compare", icon: "⇆" },
   { to: "/prompts", label: "Prompt Studio", icon: "✎" },
   { to: "/runs", label: "Scoring Runs", icon: "⟳" },
+  { to: "/external", label: "External Reviews", icon: "⇄" },
   { to: "/outbox", label: "Email Outbox", icon: "✉", ops: true },
   { to: "/import", label: "Import", icon: "⇪", ops: true },
   { to: "/jobs", label: "Jobs", icon: "≡", ops: true },

@@ -4,62 +4,201 @@ import { AgGridReact } from "ag-grid-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { api } from "../api";
-import { canReview, useAuth } from "../auth";
-import { ErrorNote, JobProgress, ScoreBar, StatusBadge, fmtDate, useJob } from "../components/ui";
+import { canReview, isAdmin, useAuth } from "../auth";
+import { ErrorNote, JobProgress, Modal, ScoreBar, StatusBadge, fmtDate, useJob } from "../components/ui";
 import type { Criterion, IdeaRow } from "../types";
 
 const theme = themeQuartz.withParams({ fontSize: 13, rowHeight: 38, accentColor: "#2952d9", borderColor: "#e2e8f0" });
+
+interface OvRow {
+  id: number; project_id: string; title: string; status: string; team: string; p2_ai_score: number | null; p2_rank: number | null;
+  p2_confidence: number | null; final_score: number | null; final_basis: string; final_rank?: number; final_provisional: boolean;
+  p2_panel_avg: number | null; p2_reviews_count: number; p2_panel_stdev: number | null; discuss: string[];
+  claims: number; claims_backed: number; flags: number; health_errors: number; steps_ok: number; steps_failed: string[];
+}
+interface Overview { steps: string[]; rows: OvRow[]; weights: { ai: number; min_reviews: number; gap: number } }
+type Row = OvRow & Partial<IdeaRow>;
 
 export default function FinalRound() {
   const { user } = useAuth();
   const nav = useNavigate();
   const [rows, setRows] = useState<IdeaRow[]>([]);
+  const [ov, setOv] = useState<Overview | null>(null);
   const [crits, setCrits] = useState<Criterion[]>([]);
   const [err, setErr] = useState<string | null>(null);
   const [jobId, setJobId] = useState<number | null>(null);
+  const [runOpen, setRunOpen] = useState(false);
   const load = useCallback(() => {
-    Promise.all([api.get<IdeaRow[]>("/api/ideas?phase=2"), api.get<(Criterion & { active: boolean })[]>("/api/rubric/2")])
-      .then(([r, c]) => { setRows(r); setCrits(c.filter((x) => x.active)); }).catch((e) => setErr(e.message));
+    Promise.all([api.get<IdeaRow[]>("/api/ideas?phase=2"), api.get<(Criterion & { active: boolean })[]>("/api/rubric/2"), api.get<Overview>("/api/finals/overview")])
+      .then(([r, c, o]) => { setRows(r); setCrits(c.filter((x) => x.active)); setOv(o); }).catch((e) => setErr(e.message));
   }, []);
   useEffect(load, [load]);
   const job = useJob(jobId, load);
+  const merged = useMemo<Row[]>(() => (ov?.rows ?? []).map((o) => ({ ...rows.find((r) => r.id === o.id), ...o })), [ov, rows]);
+  const discuss = merged.filter((r) => r.discuss.length);
 
-  const cols = useMemo<ColDef<IdeaRow>[]>(() => [
-    { field: "p2_rank", headerName: "#", width: 70, sort: "asc", pinned: "left" },
+  const cols = useMemo<ColDef<Row>[]>(() => [
+    { field: "final_rank", headerName: "#", width: 65, sort: "asc", pinned: "left" },
     { field: "project_id", headerName: "ID", width: 110, pinned: "left" },
-    { field: "title", width: 280, pinned: "left", cellClass: "text-brand-700 font-medium cursor-pointer" },
-    { field: "status", width: 150, cellRenderer: (p: ICellRendererParams<IdeaRow>) => <StatusBadge status={p.value} /> },
-    { field: "p2_ai_score", headerName: "Final AI score", width: 140, cellRenderer: (p: ICellRendererParams<IdeaRow>) => <ScoreBar value={p.value} /> },
-    { field: "p2_panel_avg", headerName: "Panel avg", width: 130, cellRenderer: (p: ICellRendererParams<IdeaRow>) => <ScoreBar value={p.value} width={50} /> },
-    { field: "p2_reviews_count", headerName: "# Rev.", width: 80 },
-    { field: "p2_my_submitted", headerName: "I reviewed", width: 100, valueFormatter: (p) => (p.value ? "✓" : "") },
-    ...crits.map<ColDef<IdeaRow>>((c) => ({ field: `p2_${c.key}`, headerName: c.name, width: 115, headerTooltip: c.description })),
+    { field: "title", width: 260, pinned: "left", cellClass: "text-brand-700 font-medium cursor-pointer" },
+    { field: "final_score", headerName: "Final score", width: 130, cellRenderer: (p: ICellRendererParams<Row>) => <span title={p.data?.final_basis}><ScoreBar value={p.value} width={50} />{p.data?.final_provisional && p.value != null ? <span className="text-[10px] text-amber-700 ml-1">prov.</span> : null}</span> },
+    { field: "p2_ai_score", headerName: "AI", width: 115, cellRenderer: (p: ICellRendererParams<Row>) => <ScoreBar value={p.value} width={40} /> },
+    { field: "p2_panel_avg", headerName: "Panel", width: 115, cellRenderer: (p: ICellRendererParams<Row>) => <ScoreBar value={p.value} width={40} /> },
+    { field: "p2_reviews_count", headerName: "Rev.", width: 70 },
+    { field: "p2_confidence", headerName: "AI conf.", width: 90, valueFormatter: (p) => (p.value == null ? "" : `${Math.round(p.value * 100)}%`) },
+    { headerName: "Claims backed", width: 115, valueGetter: (p) => (p.data?.claims ? `${p.data.claims_backed}/${p.data.claims}` : "") },
+    { field: "flags", headerName: "Flags", width: 75, cellClass: (p) => (p.value ? "text-amber-700 font-semibold" : "") },
+    { headerName: "Discuss", width: 200, valueGetter: (p) => p.data?.discuss.join("; "), cellClass: "text-orange-700 text-xs" },
+    { field: "status", width: 140, cellRenderer: (p: ICellRendererParams<Row>) => <StatusBadge status={p.value} /> },
+    ...crits.map<ColDef<Row>>((c) => ({ colId: `p2_${c.key}`, headerName: c.name, width: 110, headerTooltip: c.description, valueGetter: (p) => (p.data as unknown as Record<string, unknown> | undefined)?.[`p2_${c.key}`] as number | undefined })),
+    { headerName: "Steps", width: 90, valueGetter: (p) => `${p.data?.steps_ok ?? 0}/${ov?.steps.length ?? 9}`, cellClass: (p) => (p.data?.steps_failed.length ? "text-rose-700" : "") },
+    { field: "health_errors", headerName: "Missing/broken", width: 120, cellClass: (p) => (p.value ? "text-rose-700 font-semibold" : "") },
     { field: "ai_score", headerName: "Phase 1 AI", width: 100 },
-    { field: "final_verdict", headerName: "Verdict", width: 130 },
-    { field: "repo_url", headerName: "Repo", width: 200 },
-    { field: "video_url", headerName: "Video", width: 200 },
-    { field: "cluster_label", headerName: "Cluster", width: 160 },
-  ], [crits]);
+  ], [crits, ov]);
 
   const pending = rows.filter((r) => ["SHORTLISTED", "AWAITING_FINAL"].includes(r.status)).length;
-  const [view, setView] = useState<"submissions" | "evaluation">(canReview(user) ? "submissions" : "evaluation");
+  const [view, setView] = useState<"submissions" | "evaluation" | "discuss" | "settings">(canReview(user) ? "submissions" : "evaluation");
+  const running = !!job && !["done", "failed", "cancelled"].includes(job.status);
   return (
     <div className="flex flex-col h-full p-5 gap-3">
       <div className="flex items-end justify-between flex-wrap gap-2">
         <div><h1 className="text-xl font-semibold">Final Round</h1>
-          <p className="text-sm text-muted">{rows.length} shortlisted ideas · {pending} awaiting final submission. Teams upload through their private submission link; the evaluator then scores what they submitted.</p></div>
-        {canReview(user) && view === "evaluation" && <button className="btn-primary" onClick={async () => { try { const r = await api.post<{ job_id: number }>("/api/pipeline/phase2", {}); setJobId(r.job_id); } catch (e) { setErr((e as Error).message); } }}>Evaluate all submissions</button>}
+          <p className="text-sm text-muted">{rows.length} shortlisted ideas · {pending} awaiting final submission · {ov?.rows.length ?? 0} submitted. Each submission's code, deck and demo video are curated into a cited evaluation file; the final score combines the AI ({Math.round((ov?.weights.ai ?? 0.4) * 100)}%) and the panel ({100 - Math.round((ov?.weights.ai ?? 0.4) * 100)}%).</p></div>
+        {canReview(user) && <button className="btn-primary" disabled={running} onClick={() => setRunOpen(true)}>Run evaluation…</button>}
       </div>
-      {canReview(user) && <div className="border-b border-line flex gap-1">
-        <button className={`tab ${view === "submissions" ? "tab-active" : ""}`} onClick={() => setView("submissions")}>Submissions & links</button>
-        <button className={`tab ${view === "evaluation" ? "tab-active" : ""}`} onClick={() => setView("evaluation")}>Evaluation</button>
-      </div>}
+      <div className="border-b border-line flex gap-1">
+        {canReview(user) && <button className={`tab ${view === "submissions" ? "tab-active" : ""}`} onClick={() => setView("submissions")}>Submissions & links</button>}
+        <button className={`tab ${view === "evaluation" ? "tab-active" : ""}`} onClick={() => setView("evaluation")}>Ranking</button>
+        <button className={`tab ${view === "discuss" ? "tab-active" : ""}`} onClick={() => setView("discuss")}>To discuss {discuss.length ? `(${discuss.length})` : ""}</button>
+        {isAdmin(user) && <button className={`tab ${view === "settings" ? "tab-active" : ""}`} onClick={() => setView("settings")}>Scoring & media settings</button>}
+      </div>
       {job && job.status !== "done" && <JobProgress job={job} />}
       <ErrorNote error={err} />
-      {view === "submissions" && canReview(user) ? <Submissions onChange={load} /> : <div className="flex-1 min-h-[400px]">
-        <AgGridReact<IdeaRow> theme={theme} rowData={rows} columnDefs={cols} defaultColDef={{ sortable: true, filter: true, resizable: true }}
-          onRowClicked={(e) => e.data && nav(`/ideas/${e.data.id}`)} />
+      {view === "submissions" && canReview(user) ? <Submissions onChange={load} />
+        : view === "discuss" ? <DiscussList rows={discuss} />
+        : view === "settings" ? <FinalSettings onSaved={load} />
+        : <div className="flex-1 min-h-[400px]">
+          <AgGridReact<Row> theme={theme} rowData={merged} columnDefs={cols} defaultColDef={{ sortable: true, filter: true, resizable: true }}
+            onRowClicked={(e) => e.data && nav(`/ideas/${e.data.id}`)} />
+        </div>}
+      {runOpen && <RunDialog onClose={() => setRunOpen(false)} onStarted={(id) => { setRunOpen(false); setJobId(id); }} />}
+    </div>
+  );
+}
+
+function DiscussList({ rows }: { rows: Row[] }) {
+  if (!rows.length) return <div className="card p-5 text-sm text-muted">Nothing to discuss: no big AI-vs-panel gaps, reviewer disagreements, low-confidence AI scores or integrity flags.</div>;
+  return (
+    <div className="card overflow-auto">
+      <table className="w-full text-sm"><thead><tr className="text-left text-xs text-muted border-b border-line"><th className="py-2 pl-3">Submission</th><th>Why</th><th>AI</th><th>Panel</th><th>Spread</th><th>Final</th></tr></thead>
+        <tbody>{rows.map((r) => (
+          <tr key={r.id} className="border-b border-line align-top">
+            <td className="py-2 pl-3"><Link className="text-brand-700 hover:underline" to={`/ideas/${r.id}`}>{r.project_id} · {r.title}</Link></td>
+            <td className="text-orange-700">{r.discuss.join("; ")}</td>
+            <td className="tabular-nums">{r.p2_ai_score ?? "–"}</td><td className="tabular-nums">{r.p2_panel_avg ?? "–"} <span className="text-xs text-muted">({r.p2_reviews_count})</span></td>
+            <td className="tabular-nums">{r.p2_panel_stdev ?? "–"}</td><td className="tabular-nums">{r.final_score ?? "–"}</td>
+          </tr>))}</tbody></table>
+    </div>
+  );
+}
+
+interface Opts {
+  steps: { key: string; label: string; models: string }[]; presets: { key: string; label: string; steps: string[] }[];
+  status: { submissions: number; done: Record<string, number>; failed: Record<string, number> };
+  settings: Record<string, unknown>; stt_engine_effective: string; ffmpeg: boolean;
+}
+
+function RunDialog({ onClose, onStarted }: { onClose: () => void; onStarted: (jobId: number) => void }) {
+  const [o, setO] = useState<Opts | null>(null);
+  const [steps, setSteps] = useState<string[]>([]);
+  const [force, setForce] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => { api.get<Opts>("/api/finals/options").then((r) => { setO(r); setSteps(r.presets[0].steps); }).catch((e) => setErr(e.message)); }, []);
+  const preset = o?.presets.find((p) => p.steps.join() === steps.join())?.key ?? "custom";
+  async function start() {
+    try { const r = await api.post<{ job_id: number }>("/api/pipeline/phase2", { steps, force }); onStarted(r.job_id); } catch (e) { setErr((e as Error).message); }
+  }
+  return (
+    <Modal open title="Run the final-round evaluation" onClose={onClose}>
+      {!o ? <ErrorNote error={err} /> : <div className="space-y-3">
+        <p className="text-sm text-muted">{o.status.submissions} submissions. Steps whose inputs did not change are reused, so re-running is cheap.</p>
+        <select className="input" value={preset} onChange={(e) => { const p = o.presets.find((x) => x.key === e.target.value); if (p) setSteps(p.steps); }}>
+          {o.presets.map((p) => <option key={p.key} value={p.key}>{p.label}</option>)}<option value="custom" disabled>Custom selection</option></select>
+        <div className="space-y-1">{o.steps.map((s, k) => (
+          <label key={s.key} className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={steps.includes(s.key)} onChange={(e) => setSteps(o.steps.map((x) => x.key).filter((x) => x === s.key ? e.target.checked : steps.includes(x)))} />
+            <span className="w-5 text-muted">{k + 1}</span><span className="flex-1">{s.label}</span>
+            {s.models && <span className="text-[11px] text-muted">{s.models}</span>}
+            <span className="text-[11px] text-muted w-20 text-right">{o.status.done[s.key] ?? 0} done{o.status.failed[s.key] ? <span className="text-rose-700"> · {o.status.failed[s.key]} failed</span> : ""}</span>
+          </label>))}</div>
+        <div className="text-xs text-muted">Speech-to-text: <b>{o.stt_engine_effective}</b>{!o.ffmpeg && <span className="text-rose-700"> · ffmpeg is not installed: videos cannot be analysed</span>}. Change in Scoring & media settings.</div>
+        <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={force} onChange={(e) => setForce(e.target.checked)} /> Redo the chosen steps even if nothing changed</label>
+        <ErrorNote error={err} />
+        <div className="flex justify-end gap-2"><button className="btn-ghost" onClick={onClose}>Cancel</button><button className="btn-primary" disabled={!steps.length} onClick={start}>Start</button></div>
       </div>}
+    </Modal>
+  );
+}
+
+function FinalSettings({ onSaved }: { onSaved: () => void }) {
+  const [o, setO] = useState<Opts | null>(null);
+  const [v, setV] = useState<Record<string, unknown>>({});
+  const [conns, setConns] = useState<{ id: number; name: string; kind: string }[]>([]);
+  const [msg, setMsg] = useState("");
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => {
+    api.get<Opts>("/api/finals/options").then((r) => { setO(r); setV(r.settings); }).catch((e) => setErr(e.message));
+    api.get<{ id: number; name: string; kind: string }[]>("/api/llm/connections").then(setConns).catch(() => {});
+  }, []);
+  if (!o) return <ErrorNote error={err} />;
+  const set = (k: string, val: unknown) => setV({ ...v, [k]: val });
+  const num = (k: string) => (v[k] == null || v[k] === "" ? "" : String(v[k]));
+  async function save() {
+    setErr(null); setMsg("");
+    const body: Record<string, unknown> = {};
+    for (const [k, val] of Object.entries(v)) body[k] = ["stt_engine", "stt_model", "eval_mode", "hackathon_start", "hackathon_end"].includes(k) ? val : val === "" || val == null ? null : Number(val);
+    try { await api.put("/api/settings", body); setMsg("Saved."); onSaved(); } catch (e) { setErr((e as Error).message); }
+  }
+  const w = Number(v.final_ai_weight ?? 0.4);
+  return (
+    <div className="grid lg:grid-cols-2 gap-4 max-w-[1200px]">
+      <div className="card p-4 space-y-3">
+        <div className="font-semibold">Final score</div>
+        <label className="block text-sm">AI weight: <b>{Math.round(w * 100)}%</b> AI · <b>{100 - Math.round(w * 100)}%</b> panel
+          <input type="range" min={0} max={1} step={0.05} value={w} onChange={(e) => set("final_ai_weight", Number(e.target.value))} className="w-full" /></label>
+        <div className="grid grid-cols-2 gap-3 text-sm">
+          <label>Reviews needed before a score is final<input className="input" type="number" min={0} value={num("final_min_reviews")} onChange={(e) => set("final_min_reviews", e.target.value)} /></label>
+          <label>Points of disagreement that need discussion<input className="input" type="number" min={1} value={num("disagreement_gap")} onChange={(e) => set("disagreement_gap", e.target.value)} /></label>
+        </div>
+        <p className="text-xs text-muted">The panel average uses reviewer normalisation when it is turned on (Admin → Settings), so strict and lenient reviewers count the same.</p>
+        <div className="font-semibold pt-2">AI scoring</div>
+        <label className="block text-sm">Mode<select className="input" value={String(v.eval_mode ?? "per_criterion")} onChange={(e) => set("eval_mode", e.target.value)}>
+          <option value="per_criterion">One call per criterion, every score cites evidence (recommended)</option>
+          <option value="single">One call for all criteria (cheaper, no citations)</option></select></label>
+        <div className="grid grid-cols-2 gap-3 text-sm">
+          <label>Code read per team (characters)<input className="input" type="number" value={num("code_read_budget")} onChange={(e) => set("code_read_budget", e.target.value)} /></label>
+          <label>Module summaries per team<input className="input" type="number" value={num("code_max_modules")} onChange={(e) => set("code_max_modules", e.target.value)} /></label>
+          <label>Hackathon start (commits before are flagged)<input className="input" type="date" value={String(v.hackathon_start ?? "")} onChange={(e) => set("hackathon_start", e.target.value)} /></label>
+          <label>Hackathon end<input className="input" type="date" value={String(v.hackathon_end ?? "")} onChange={(e) => set("hackathon_end", e.target.value)} /></label>
+        </div>
+      </div>
+      <div className="card p-4 space-y-3">
+        <div className="font-semibold">Demo videos</div>
+        <label className="block text-sm">Speech-to-text<select className="input" value={String(v.stt_engine ?? "auto")} onChange={(e) => set("stt_engine", e.target.value)}>
+          <option value="auto">Automatic (connection below if set, else local faster-whisper, else off)</option>
+          <option value="openai">Whisper-compatible server (OpenAI API format)</option>
+          <option value="faster-whisper">Local faster-whisper on this server</option>
+          <option value="off">Off: only transcripts the teams upload</option></select></label>
+        <div className="grid grid-cols-2 gap-3 text-sm">
+          <label>Speech-to-text connection<select className="input" value={String(v.stt_connection_id ?? "")} onChange={(e) => set("stt_connection_id", e.target.value || null)}>
+            <option value="">(none)</option>{conns.map((c) => <option key={c.id} value={c.id}>{c.name} ({c.kind})</option>)}</select></label>
+          <label>Model<input className="input" value={String(v.stt_model ?? "")} placeholder="whisper-1 / large-v3 / small" onChange={(e) => set("stt_model", e.target.value)} /></label>
+          <label>Key frames per video<input className="input" type="number" value={num("video_max_frames")} onChange={(e) => set("video_max_frames", e.target.value)} /></label>
+          <label>Scene-change sensitivity (0.1–0.6)<input className="input" type="number" step={0.05} value={num("video_scene_threshold")} onChange={(e) => set("video_scene_threshold", e.target.value)} /></label>
+        </div>
+        <p className="text-xs text-muted">Now using: <b>{o.stt_engine_effective}</b>. Key frames are described by the <Link className="underline" to="/admin">vision model</Link> (Admin → AI models), e.g. a VL model on your GPU server. {o.ffmpeg ? "ffmpeg is installed." : <span className="text-rose-700">ffmpeg is not installed on this server.</span>} The connection is any OpenAI-compatible endpoint with /audio/transcriptions (OpenAI, faster-whisper-server, speaches, vLLM).</p>
+      </div>
+      <div className="lg:col-span-2 flex items-center gap-3"><button className="btn-primary" onClick={save}>Save settings</button>{msg && <span className="text-sm text-emerald-700">{msg}</span>}<ErrorNote error={err} /></div>
     </div>
   );
 }

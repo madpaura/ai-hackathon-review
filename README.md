@@ -163,6 +163,28 @@ Reviewers see a **Visual evidence** gallery on each idea (thumbnails, intent, zo
 
 Presets: **Full pipeline**; **Score & rank only** (jump straight to analysis on the data you already have; ideas without a wiki are scored from their form fields); **Rebuild wikis & score**; **Themes & similarity only**. Limit a run to ideas without a score or ideas with errors. Steps whose inputs did not change are reused unless you tick *Redo*. Re-running AI never takes an idea out of review or overrides a panel decision. The Import page offers the same choice for what runs after an import, including nothing at all.
 
+## External reviews: compare with another system
+
+**External Reviews → + Import scores** takes a spreadsheet (.xlsx/.csv) of reviews of the same projects from another system (another AI tool, an earlier panel, a vendor). Imported scores are kept separately and never change live scores.
+
+1. **Map the columns.** Columns are matched automatically and can be changed.
+   - *Identify the project:* Project ID, title, submitter email, employee ID or problem statement. Rows are matched by Project ID (also `1004` → `HACK-1004`), then email or employee ID, then exact or very similar title, then problem statement.
+   - *The review:* overall score, rank, recommendation/decision, reviewer/model, comment.
+   - *Optional criterion scores:* mapped to your rubric criteria.
+2. **Check the scales.** Ranges are detected (e.g. 0–10, 1–5, `7/10`, `85%`) and editable. Scores become 0–100 and criteria 1–10. Tick *lower is better* if 1 means best. A rank alone becomes a score.
+3. **Say what each recommendation value means** (e.g. "Selected" → SHORTLIST, "Hold" → CONSIDER). The check panel shows how many rows match ideas before you import.
+
+Several rows for one idea (e.g. one per reviewer) are averaged. Unmatched rows can be matched by hand, or with **Match again** after importing more ideas. Re-uploading a file with the same columns reuses the last mapping.
+
+The comparison works against live scores, a trial scoring run or another source. It shows:
+- rank agreement (Spearman ρ), average difference and gap, and top-N overlap;
+- recommendation agreement with Cohen's κ, and a side-by-side matrix;
+- per-criterion agreement, and the themes where the two differ most;
+- agreement of both with the panel's own reviews and decisions;
+- an idea-by-idea table (downloadable as CSV).
+
+Sources also appear in **Scoring Runs** for comparing several at once. Each idea's AI tab shows its external scores. Reviewers can import and fix matches; only admins can delete a source.
+
 ## What reviewers get
 
 - **Added columns** on every idea: AI score, per-criterion scores, rank, rank in cluster, percentile, tier, z-score, outlier flag, cluster, nearest idea and similarity, duplicate flag, AI recommendation and confidence, red flags, unsupported claims, document coverage, panel average and spread, votes, panel−AI gap, my score.
@@ -223,18 +245,53 @@ Security:
 
 The admin **Submissions & links** tab shows per team: link state, visits, which artifacts are in, and submission time. It has bulk activate/deactivate, copy link and regenerate.
 
-## Phase 2 evaluator
+## Final evaluation: curation pipeline
 
-For each final submission it:
+**Final Round → Run evaluation…** turns each submission (source code, deck, demo video) into an **evaluation file** with citations, then scores it. Every step records what it was computed from; re-running skips steps whose inputs did not change, so you can run *Prepare materials* on one machine and *Analyse* later, or re-score after editing the rubric without redoing video or code.
 
-- Extracts the deck.
-- Uses a transcript for the video: an uploaded `.txt`/`.vtt`, or auto-transcribed if `faster-whisper` is installed. Otherwise the video is flagged for the panel to watch.
-- Clones the repo (`git clone --depth 1`) or unpacks a zip with zip-slip and size protection, then builds a static profile: languages, LOC, modules, tests, README, CI, Docker, licence, complexity hotspots, secrets.
-- Samples key files (README, entry points, largest modules, a test) for an LLM code review.
-- Scores each Phase 2 criterion with cited evidence.
-- Produces a **promised-vs-delivered** check against the Phase 1 claims.
+| # | Step | What happens | Models |
+|---|---|---|---|
+| 1 | Health | Archive has source files; deck opens; video has a picture and audible audio, is long enough and readable. Teams also see these checks on their submission page right after uploading, so they can fix problems before the deadline | none |
+| 2 | Code | Unpack safely, static profile, outline (functions/classes per file), AI libraries used and where, dependencies, stub/mock words, git history (if `.git` is included), fingerprints for cross-team comparison. **Code is never run** | none |
+| 3 | Docs | Extract the deck page by page or slide by slide, describe slide images, write a document wiki | fast text, vision |
+| 4 | Video | `ffprobe`; transcript (team's `.vtt`/`.srt`/`.txt` if given, else speech-to-text); key frames where the picture changes (plus evenly spaced ones for static screen recordings), each described by the vision model | speech-to-text, vision |
+| 5 | Curate | The model picks which files to read (from the outline and the team's claims), module summaries, a code wiki on what is real vs stubbed, and a video timeline: live demo / recorded UI / code / slides / talking, and whether a working system is shown | text (fast + strong) |
+| 6 | Index | Evidence items with exact locators: `path:lines`, `deck · Slide 3`, `Video 01:20–02:05`, `Video frame 01:42`, Phase 1 form fields, measured facts | none |
+| 7 | Claims | List the team's checkable claims and verify each against the evidence: shown and in code / in code, not shown / shown, not found in code / only claimed / contradicted | text |
+| 8 | Score | One call per rubric criterion, scored from the evidence. Each criterion must cite evidence IDs (checked; one retry; uncited scores get low confidence). Then a summary with strengths, weaknesses and questions for the team | text |
+| 9 | Dossier | Assemble the evaluation file; flags: commits before the hackathon start, secrets, many stub words, demo not showing a working system, contradicted claims, low confidence | none |
 
-## Project layout
+After a batch, **cross-team similarity** flags code that heavily overlaps another finalist's, ignoring code that most teams share (templates). Flags point the panel at things to check; they never change a score by themselves.
+
+**Reviewers** open a finalist → *Final Round*:
+- the evaluation file: scores with clickable evidence (code opens at the cited lines; video evidence plays from that second), the claims table, the video timeline with key frames and transcript, code facts and the code wiki;
+- then their own review form.
+
+**Final score** = `w × AI + (1 − w) × panel`, with `w` set in *Scoring & media settings*. Rules:
+- It is *provisional* until each finalist has the configured number of reviews.
+- The panel average uses reviewer normalisation when it is turned on.
+- **To discuss** lists entries where the AI and the panel differ by more than the set gap, reviewers disagree, the AI's confidence is low, or there is an integrity flag.
+
+*Scoring mode*: per criterion (recommended), or one call for all criteria, which is cheaper and has no citations.
+
+### Models for the final round (e.g. on a GPU server)
+
+| Role | Used for | Suggested | Set in |
+|---|---|---|---|
+| Speech-to-text | Video narration | Whisper large-v3 behind an OpenAI-compatible `/v1/audio/transcriptions` (faster-whisper-server / speaches / vLLM), or local `pip install faster-whisper` | Final Round → Scoring & media settings |
+| Vision | Key frames and slide images; must read on-screen text (code, terminals, dashboards) | A VL model (e.g. Qwen2.5-VL 32B/72B) served with an OpenAI-compatible API | Admin → AI models → vision |
+| Fast text | Module summaries, document wikis | 7–32B instruct model, ≥32k context | Admin → AI models → fast model |
+| Strong text | File choice, claims, per-criterion scores, summary | Strongest model available, ≥128k context, reliable JSON output, good at code | Admin → AI models → text model |
+
+Rough volume per finalist, with defaults:
+- about 30 frames and 1 transcription;
+- 8 module summaries;
+- around 15 text calls, mostly the criterion scores;
+- about 300–500k input tokens.
+
+The per-criterion calls share most of their input, so prompt caching helps. Increase **Admin → Settings → parallel evaluations** to use the GPU fully. For 200 finalists, run *Prepare materials* first (video and code are the slow part), check the *Steps* column for failures, then run *Analyse*.
+
+## Project layout## Project layout
 
 ```
 backend/app/

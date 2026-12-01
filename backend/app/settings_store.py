@@ -38,6 +38,20 @@ RUNTIME_KEYS: dict[str, Any] = {
     "vision_model": "",              # blank = provider default
     "image_min_px": 80,
     "image_max_per_doc": 25,
+    # ---- final round: curation & evaluation (services/finals.py) ----
+    "stt_engine": "auto",            # auto | faster-whisper | openai | off  (openai = OpenAI-compatible /audio/transcriptions)
+    "stt_connection_id": None,       # connection for the openai engine (e.g. a Whisper server on the GPU box)
+    "stt_model": "",                 # e.g. whisper-1, Systran/faster-whisper-large-v3; faster-whisper size: small
+    "video_max_frames": 30,          # key frames sent to the vision model per video
+    "video_scene_threshold": 0.3,    # ffmpeg scene-change sensitivity (lower = more frames)
+    "code_read_budget": 120000,      # characters of source the evaluator reads per team
+    "code_max_modules": 8,           # module summaries per team
+    "eval_mode": "per_criterion",    # per_criterion (one call each, cited) | single (one call, cheaper)
+    "hackathon_start": "",           # ISO date; commits before it are flagged
+    "hackathon_end": "",
+    "final_ai_weight": 0.4,          # final score = w * AI + (1 - w) * panel
+    "final_min_reviews": 2,          # fewer panel reviews than this -> provisional
+    "disagreement_gap": 15,          # |AI - panel| or reviewer spread that sends an entry to discussion
     # ---- automatic backups (Admin > Backups) ----
     "auto_backup_hours": 24,        # 0 = off
     "auto_backup_keep": 7,          # automatic backups kept; older ones are removed

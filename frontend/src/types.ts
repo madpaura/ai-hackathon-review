@@ -48,7 +48,13 @@ export interface IdeaDetail extends IdeaRow {
   code_profile: Record<string, unknown>; verdict_reason: string; final_submitted_at: string | null;
   allowed_transitions: string[]; criteria: Record<string, Criterion[]>; blind: boolean;
   submitter_email_resolved: string;
+  external: ExternalOnIdea[];
   notifications: { id: number; event: string; status: string; to_email: string; error: string; created_at: string; sent_at: string | null }[];
+}
+
+export interface ExternalOnIdea {
+  source_id: number; name: string; kind: string; score: number | null; recommendation: string; criteria: Record<string, number>;
+  rows: { reviewer: string; score: number | null; raw_score: string; recommendation: string; raw_recommendation: string; comment: string }[];
 }
 
 export interface Notification {
