@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import base64
 import hashlib
-import html
 import logging
 import re
 import smtplib
@@ -23,7 +22,7 @@ from sqlalchemy.orm import Session
 from ..config import get_settings
 from ..db import SessionLocal
 from ..models import AppSetting, AuditEvent, Idea, Notification, User, now
-from . import jobs
+from . import email_md, jobs
 from .prompts import render
 
 log = logging.getLogger(__name__)
@@ -58,15 +57,15 @@ DEFAULT_TEMPLATES: dict[str, dict[str, str]] = {
         "subject": "Congratulations! \"{{title}}\" is shortlisted for the {{hackathon_name}} final round",
         "body": """Hi {{first_name}},
 
-Great news: your idea "{{title}}" ({{project_id}}) has been shortlisted for the final round of the {{hackathon_name}}.
+Great news: your idea **"{{title}}"** ({{project_id}}) has been shortlisted for the final round of the {{hackathon_name}}.
 
-{{feedback}}== Final round ==
+{{feedback}}## Final round
 
 {{final_round_guide}}
 
 Submit your final artifacts (source code, presentation and demo video) here. No login is needed:
-{{submission_link}}
-(This link is personal to your team. It becomes active when the panel opens final submissions.)
+**{{submission_link}}**
+*(This link is personal to your team. It becomes active when the panel opens final submissions.)*
 {{deadline_line}}
 Good luck. We look forward to seeing what you build!
 
@@ -76,14 +75,20 @@ Good luck. We look forward to seeing what you build!
         "subject": "Your final submission link: \"{{title}}\" · {{hackathon_name}}",
         "body": """Hi {{first_name}},
 
-The final round of the {{hackathon_name}} is open for "{{title}}" ({{project_id}}).
+The final round of the {{hackathon_name}} is open for **"{{title}}"** ({{project_id}}).
 
-Upload your source code (zip/tar), presentation (PPT/DOC/MD/HTML/PDF) and demo video (MP4, max 100 MB) here. No login is needed:
-{{submission_link}}
+| What | Format |
+|---|---|
+| Source code | zip or tar |
+| Presentation | PPT, DOC, MD, HTML or PDF |
+| Demo video | MP4, max 100 MB |
+
+Upload them here. No login is needed:
+**{{submission_link}}**
 {{deadline_line}}
 {{final_round_guide}}
 
-Keep this link private: anyone with it can upload on behalf of your team.
+> Keep this link private: anyone with it can upload on behalf of your team.
 
 {{from_name}}""",
     },
@@ -111,7 +116,7 @@ The panel has placed your idea "{{title}}" ({{project_id}}) on hold while we com
         "subject": "🏆 \"{{title}}\" is a winner of the {{hackathon_name}}!",
         "body": """Hi {{first_name}},
 
-Congratulations! The panel has selected "{{title}}" ({{project_id}}) as a winner of the {{hackathon_name}}.
+Congratulations! The panel has selected **"{{title}}"** ({{project_id}}) as a winner of the {{hackathon_name}}.
 
 {{feedback}}We will be in touch shortly about recognition and next steps for taking the solution forward.
 
@@ -262,14 +267,15 @@ def save_config(db: Session, data: dict, actor: str) -> dict:
 
 def get_templates(db: Session) -> dict[str, dict[str, str]]:
     stored = _get(db, "email_templates", {}) or {}
-    return {e: {**DEFAULT_TEMPLATES[e], **stored.get(e, {})} for e in ALL_EVENTS}
+    return {e: {"cc": "", **DEFAULT_TEMPLATES[e], **stored.get(e, {})} for e in ALL_EVENTS}
 
 
 def save_templates(db: Session, data: dict, actor: str) -> dict:
     stored = _get(db, "email_templates", {}) or {}
     for e, t in data.items():
         if e in ALL_EVENTS and isinstance(t, dict):
-            stored[e] = {"subject": str(t.get("subject", "")), "body": str(t.get("body", ""))}
+            stored[e] = {"subject": str(t.get("subject", "")), "body": str(t.get("body", "")),
+                         "cc": str(t.get("cc", "") or "").strip()}
     _put(db, "email_templates", stored)
     db.add(AuditEvent(actor_name=actor, action="email.templates", details={"events": list(data)}))
     db.commit()
@@ -303,22 +309,36 @@ def resolve_recipient(idea: Idea, cfg: dict) -> str:
     return _from_pattern(cfg.get("address_pattern", ""), idea.employee_name, idea.employee_id)
 
 
+def entry_address(entry: str, cfg: dict) -> str:
+    """An address for one list entry: "a@b.c", "Name <a@b.c>", "Name (E123)", "E123" or "Name"
+    (the last three through the address pattern). Empty when none can be found."""
+    m = entry.strip().strip("-*• ").strip()
+    if EMAIL_RE.match(m):
+        return m
+    hit = re.match(r"(.+?)\s*[(<](.+?)[)>]$", m)  # "Name (E123)" or "Name <a@b.c>"
+    name, ident = (hit.group(1), hit.group(2).strip()) if hit else (m, "")
+    if EMAIL_RE.match(ident):
+        return ident
+    if not hit and re.fullmatch(r"[\w.-]*\d[\w.-]*", m):  # a bare ID such as E123
+        name, ident = "", m
+    return _from_pattern(cfg.get("address_pattern", ""), name, ident)
+
+
+def addresses(text: str, cfg: dict) -> tuple[list[str], list[str]]:
+    """(addresses, entries that are not addresses) for comma/semicolon/line separated text."""
+    found, skipped = [], []
+    for part in re.split(r"[,;\n]+", text or ""):
+        if not part.strip():
+            continue
+        if addr := entry_address(part, cfg):
+            found.append(addr)
+        else:
+            skipped.append(part.strip()[:80])
+    return found, skipped
+
+
 def team_member_emails(idea: Idea, cfg: dict) -> list[str]:
-    out = []
-    for m in re.split(r"[,;\n]+", idea.team_members or ""):
-        m = m.strip()
-        if not m:
-            continue
-        if EMAIL_RE.match(m):
-            out.append(m)
-            continue
-        hit = re.match(r"(.+?)\s*[(<](.+?)[)>]$", m)  # "Name (E123)" or "Name <a@b.c>"
-        name, ident = (hit.group(1), hit.group(2)) if hit else (m, "")
-        if EMAIL_RE.match(ident):
-            out.append(ident)
-        elif addr := _from_pattern(cfg.get("address_pattern", ""), name, ident):
-            out.append(addr)
-    return out
+    return addresses(idea.team_members or "", cfg)[0]
 
 
 def _fmt_deadline(iso: str) -> str:
@@ -341,7 +361,7 @@ def context(idea: Idea, event: str, reason: str, cfg: dict, db: Session | None =
         "first_name": first or "there", "name": idea.employee_name or "", "title": idea.title,
         "project_id": idea.project_id, "decision": event.replace("_", " ").title(),
         "reason": reason if cfg.get("include_reason") else "",
-        "feedback": f"Panel feedback: {reason.strip()}\n\n" if include else "",
+        "feedback": f"**Panel feedback:** {reason.strip()}\n\n" if include else "",
         "team": idea.team_name or idea.team, "hackathon_name": cfg.get("hackathon_name") or "AI Hackathon",
         "final_deadline": cfg.get("final_deadline") or "",
         "deadline_line": f"Please submit by {cfg['final_deadline']}.\n" if cfg.get("final_deadline") else "",
@@ -474,32 +494,40 @@ def _build(db: Session, idea: Idea, event: str, reason: str, tpl: dict | None = 
     cfg = get_config(db)
     tpl = tpl or get_templates(db)[event]
     ctx = context(idea, event, reason, cfg, db, preview)
-    extra = used_keys(tpl["subject"], tpl["body"]) - set(ctx)
+    extra = used_keys(tpl["subject"], tpl["body"], tpl.get("cc", "")) - set(ctx)
     if extra:
         ctx |= idea_values(db, idea, extra)
     cc = [c.strip() for c in (cfg.get("cc") or "").split(",") if c.strip()]
+    # this template's CC: typed addresses and {{fields}} (an email, or names/IDs through the address pattern)
+    tpl_cc, skipped = addresses(render(tpl.get("cc", ""), **ctx), cfg)
+    cc += tpl_cc
     if cfg.get("cc_team_members"):
         cc += team_member_emails(idea, cfg)
     to = resolve_recipient(idea, cfg)
-    cc = [c for c in dict.fromkeys(cc) if c.lower() != to.lower()]
-    return {"to_email": to, "cc": ", ".join(cc), "subject": render(tpl["subject"], **ctx).strip(),
-            "body": render(tpl["body"], **ctx).strip() + "\n"}, ctx
+    seen, out_cc = {to.lower()}, []
+    for c in cc:
+        if c.lower() not in seen:
+            seen.add(c.lower())
+            out_cc.append(c)
+    out = {"to_email": to, "cc": ", ".join(out_cc), "subject": render(tpl["subject"], **ctx).strip(),
+           "body": render(tpl["body"], **ctx).strip() + "\n"}
+    return out, ctx | {"_cc_skipped": skipped}
 
 
 def preview(db: Session, idea: Idea, event: str, reason: str, tpl: dict | None = None) -> dict:
     """Render a template (saved or unsaved) for one idea, without creating links or queueing anything."""
     tpl = tpl or get_templates(db)[event]
     out, ctx = _build(db, idea, event, reason, tpl, preview=True)
-    used = used_keys(tpl["subject"], tpl["body"])
+    used = used_keys(tpl["subject"], tpl["body"], tpl.get("cc", ""))
     catalog = placeholder_catalog(db)
     known = {i["key"] for g in catalog for i in g["items"]}
     internal = {i["key"] for g in catalog if g["internal"] for i in g["items"]}
     cfg = get_config(db)
     sender = formataddr((cfg.get("from_name") or "", cfg["from_email"])) if cfg.get("from_email") else ""
-    return out | {"html": html_body(out["body"]), "from": sender,
+    return out | {"html": html_body(out["body"]), "text": email_md.to_text(out["body"]), "from": sender,
                   "idea": {"id": idea.id, "project_id": idea.project_id, "title": idea.title},
                   "unknown": sorted(used - known), "empty": sorted(k for k in used & known if not str(ctx.get(k, "")).strip()),
-                  "internal": sorted(used & internal)}
+                  "internal": sorted(used & internal), "cc_skipped": ctx.get("_cc_skipped", [])}
 
 
 def sample_idea(db: Session, event: str) -> Idea | None:
@@ -592,14 +620,14 @@ def _message(cfg: dict, to: str, cc: str, subject: str, body: str) -> EmailMessa
         msg["Reply-To"] = cfg["reply_to"]
     msg["Subject"] = subject
     msg["Message-ID"] = make_msgid(domain=cfg["from_email"].split("@")[-1])
-    msg.set_content(body)
+    msg.set_content(email_md.to_text(body))
     msg.add_alternative(html_body(body), subtype="html")
     return msg
 
 
 def html_body(body: str) -> str:
-    return ("<div style=\"font-family:Segoe UI,Arial,sans-serif;font-size:14px;line-height:1.5;color:#0f172a\">"
-            + html.escape(body).replace("\n", "<br>") + "</div>")
+    """Email bodies are Markdown (see email_md): this is the HTML part."""
+    return email_md.to_html(body)
 
 
 def send_test(db: Session, to: str) -> None:

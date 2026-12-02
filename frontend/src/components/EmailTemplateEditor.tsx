@@ -1,15 +1,17 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { ErrorNote } from "./ui";
+import { MarkdownToolbar, applyEdit } from "./MarkdownToolbar";
 
 export interface PlaceholderGroup { group: string; internal: boolean; items: { key: string; label: string }[] }
 interface Preview {
-  from: string; to_email: string; cc: string; subject: string; body: string; html: string;
+  from: string; to_email: string; cc: string; subject: string; body: string; html: string; text: string;
   idea: { id: number; project_id: string; title: string };
-  unknown: string[]; empty: string[]; internal: string[];
+  unknown: string[]; empty: string[]; internal: string[]; cc_skipped: string[];
 }
 interface IdeaPick { id: number; project_id: string; title: string; decision: string }
-type Tpl = { subject: string; body: string };
+type Tpl = { subject: string; body: string; cc?: string };
+type Field = "subject" | "body" | "cc";
 
 /** Template editor: every idea field can be inserted, and the result is previewed live for a chosen idea. */
 export function EmailTemplateEditor({ events, eventLabel, catalog }: {
@@ -22,21 +24,25 @@ export function EmailTemplateEditor({ events, eventLabel, catalog }: {
   const [err, setErr] = useState<string | null>(null);
   const subjectRef = useRef<HTMLInputElement>(null);
   const bodyRef = useRef<HTMLTextAreaElement>(null);
-  const lastFocus = useRef<"subject" | "body">("body");
+  const ccRef = useRef<HTMLInputElement>(null);
+  const lastFocus = useRef<Field>("body");
 
   useEffect(() => { api.get<Record<string, Tpl>>("/api/email/templates").then((t) => { setTemplates(t); setSaved(t); }); }, []);
-  const tpl = templates[event] || { subject: "", body: "" };
-  const dirty = Object.keys(templates).filter((e) => templates[e].subject !== saved[e]?.subject || templates[e].body !== saved[e]?.body);
+  const tpl = templates[event] || { subject: "", body: "", cc: "" };
+  const dirty = Object.keys(templates).filter((e) => templates[e].subject !== saved[e]?.subject
+    || templates[e].body !== saved[e]?.body || (templates[e].cc || "") !== (saved[e]?.cc || ""));
   const setTpl = (t: Tpl) => setTemplates((all) => ({ ...all, [event]: t }));
 
   function insert(key: string) {
     const token = `{{${key}}}`;
     const field = lastFocus.current;
-    const el = field === "subject" ? subjectRef.current : bodyRef.current;
-    const cur = tpl[field];
-    const start = el?.selectionStart ?? cur.length, end = el?.selectionEnd ?? cur.length;
-    setTpl({ ...tpl, [field]: cur.slice(0, start) + token + cur.slice(end) });
-    requestAnimationFrame(() => { if (el) { el.focus(); el.setSelectionRange(start + token.length, start + token.length); } });
+    const el = field === "subject" ? subjectRef.current : field === "cc" ? ccRef.current : bodyRef.current;
+    applyEdit(el, tpl[field] || "", (v) => setTpl({ ...tpl, [field]: v }),
+      (v, s, e) => ({ value: v.slice(0, s) + token + v.slice(e), start: s + token.length, end: s + token.length }));
+  }
+  function addCc(key: string) {
+    const cur = (tpl.cc || "").trim().replace(/[,;]\s*$/, "");
+    setTpl({ ...tpl, cc: (cur ? `${cur}, ` : "") + `{{${key}}}` });
   }
 
   async function save() {
@@ -68,7 +74,10 @@ export function EmailTemplateEditor({ events, eventLabel, catalog }: {
           <div><label className="label">Subject</label>
             <input ref={subjectRef} className="input" value={tpl.subject} onFocus={() => { lastFocus.current = "subject"; }}
               onChange={(e) => setTpl({ ...tpl, subject: e.target.value })} /></div>
-          <div><label className="label">Body (plain text; an HTML version is generated automatically)</label>
+          <CcField inputRef={ccRef} value={tpl.cc || ""} catalog={catalog} onFocus={() => { lastFocus.current = "cc"; }}
+            onChange={(cc) => setTpl({ ...tpl, cc })} onPick={addCc} />
+          <div className="space-y-1"><label className="label !mb-0">Body (Markdown: bold, headings, lists, links, tables…)</label>
+            <MarkdownToolbar target={bodyRef} value={tpl.body} onChange={(body) => { lastFocus.current = "body"; setTpl({ ...tpl, body }); }} />
             <textarea ref={bodyRef} className="input font-mono !text-xs" rows={16} value={tpl.body} onFocus={() => { lastFocus.current = "body"; }}
               onChange={(e) => setTpl({ ...tpl, body: e.target.value })} /></div>
           <FieldPicker catalog={catalog} onPick={insert} />
@@ -131,7 +140,7 @@ function PreviewPane({ event, tpl }: { event: string; tpl: Tpl }) {
   const [options, setOptions] = useState<IdeaPick[]>([]);
   const [pv, setPv] = useState<Preview | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const [view, setView] = useState<"text" | "html">("text");
+  const [view, setView] = useState<"html" | "text">("html");
   const seq = useRef(0);
 
   useEffect(() => {
@@ -144,12 +153,12 @@ function PreviewPane({ event, tpl }: { event: string; tpl: Tpl }) {
   useEffect(() => {
     const n = ++seq.current;
     const t = setTimeout(() => {
-      api.post<Preview>("/api/email/preview", { event, idea_id: ideaId, subject: tpl.subject, body: tpl.body })
+      api.post<Preview>("/api/email/preview", { event, idea_id: ideaId, subject: tpl.subject, body: tpl.body, cc: tpl.cc || "" })
         .then((r) => { if (n === seq.current) { setPv(r); setErr(null); } })
         .catch((e) => { if (n === seq.current) { setPv(null); setErr((e as Error).message); } });
     }, 400);
     return () => clearTimeout(t);
-  }, [event, ideaId, tpl.subject, tpl.body]);
+  }, [event, ideaId, tpl.subject, tpl.body, tpl.cc]);
 
   const inList = pv && options.some((o) => o.id === pv.idea.id);
   return (
@@ -164,8 +173,8 @@ function PreviewPane({ event, tpl }: { event: string; tpl: Tpl }) {
             </select>
           </div></div>
         <div className="flex gap-1">
-          <button className={`tab ${view === "text" ? "tab-active" : ""}`} onClick={() => setView("text")}>Text</button>
-          <button className={`tab ${view === "html" ? "tab-active" : ""}`} onClick={() => setView("html")}>HTML</button>
+          <button className={`tab ${view === "html" ? "tab-active" : ""}`} title="How most mail apps show it" onClick={() => setView("html")}>Formatted</button>
+          <button className={`tab ${view === "text" ? "tab-active" : ""}`} title="Sent alongside, for mail apps that show text only" onClick={() => setView("text")}>Plain text</button>
         </div>
       </div>
       <ErrorNote error={err} />
@@ -178,16 +187,53 @@ function PreviewPane({ event, tpl }: { event: string; tpl: Tpl }) {
             <div className="pt-1 text-sm font-semibold break-words"><span className="text-muted font-normal text-xs w-14 inline-block">Subject</span>{pv.subject}</div>
           </div>
           {view === "text"
-            ? <pre className="px-3 py-3 text-[13px] leading-relaxed whitespace-pre-wrap break-words font-sans max-h-[32rem] overflow-auto">{pv.body}</pre>
-            : <iframe title="HTML preview" sandbox="" className="w-full h-[32rem] bg-white" srcDoc={pv.html} />}
+            ? <pre className="px-3 py-3 text-[13px] leading-relaxed whitespace-pre-wrap break-words font-sans max-h-[32rem] overflow-auto">{pv.text}</pre>
+            : <EmailFrame html={pv.html} />}
         </div>
         <div className="text-xs space-y-1">
+          {pv.cc_skipped.length > 0 && <div className="text-amber-800">Not added to CC (no email address found): {pv.cc_skipped.map((k) => <code key={k} className="bg-amber-50 rounded px-1 mr-1">{k}</code>)}</div>}
           {pv.unknown.length > 0 && <div className="text-rose-700">Not a known field, sent as typed: {pv.unknown.map((k) => <code key={k} className="bg-rose-50 rounded px-1 mr-1">{`{{${k}}}`}</code>)}</div>}
           {pv.internal.length > 0 && <div className="text-amber-800">Uses panel data the submitter will see: {pv.internal.map((k) => <code key={k} className="bg-amber-50 rounded px-1 mr-1">{`{{${k}}}`}</code>)}</div>}
           {pv.empty.length > 0 && <div className="text-muted">Empty for this idea: {pv.empty.map((k) => <code key={k} className="bg-slate-100 rounded px-1 mr-1">{`{{${k}}}`}</code>)}</div>}
           <div className="text-muted">Preview only: nothing is saved or sent, and no submission link is created.</div>
         </div>
       </>}
+    </div>
+  );
+}
+
+/** The email's HTML part, isolated from the portal's styles and scripts. */
+export function EmailFrame({ html, className = "h-[32rem]" }: { html: string; className?: string }) {
+  const doc = `<!doctype html><html><head><meta charset="utf-8"><base target="_blank"></head><body style="margin:12px;background:#fff">${html}</body></html>`;
+  return <iframe title="Email preview" sandbox="allow-popups allow-popups-to-escape-sandbox" className={`w-full bg-white ${className}`} srcDoc={doc} />;
+}
+
+const ADDRESS_HINT = /email|mail|member|manager|lead|owner|contact|mentor|sponsor|employee_id/i;
+
+/** This template's CC: typed addresses and fields, e.g. "office@x.com, {{col_manager_email}}". */
+function CcField({ inputRef, value, catalog, onChange, onFocus, onPick }: {
+  inputRef: React.RefObject<HTMLInputElement | null>; value: string; catalog: PlaceholderGroup[];
+  onChange: (v: string) => void; onFocus: () => void; onPick: (key: string) => void;
+}) {
+  const suggested = catalog.flatMap((g) => g.items).filter((i) => ADDRESS_HINT.test(i.key) || ADDRESS_HINT.test(i.label));
+  return (
+    <div><label className="label">CC for this email</label>
+      <div className="flex gap-1">
+        <input ref={inputRef} className="input min-w-0" value={value} onFocus={onFocus} onChange={(e) => onChange(e.target.value)}
+          placeholder="e.g. office@company.com, {{team_members}}" />
+        <select className="input !w-40 shrink-0 !text-xs" value="" title="Add a field to CC"
+          onChange={(e) => { if (e.target.value) onPick(e.target.value); }}>
+          <option value="">+ CC from field…</option>
+          {suggested.length > 0 && <optgroup label="Likely addresses">
+            {suggested.map((i) => <option key={`s-${i.key}`} value={i.key}>{i.label}</option>)}</optgroup>}
+          {catalog.map((g) => <optgroup key={g.group} label={g.group}>
+            {g.items.map((i) => <option key={i.key} value={i.key}>{i.label}</option>)}</optgroup>)}
+        </select>
+      </div>
+      <div className="text-xs text-muted mt-1">
+        Type addresses, pick fields, or both, separated by commas. A field can hold emails, or names and IDs that the
+        address pattern turns into emails. Added on top of "Always CC" in the settings above.
+      </div>
     </div>
   );
 }

@@ -110,13 +110,19 @@ def deadline_passed(cfg: dict) -> bool:
     return bool(d and datetime.now(timezone.utc) > d)
 
 
+def _md_link(ln: dict) -> str:
+    label, url = str(ln.get("label") or ln.get("url") or "").strip(), str(ln.get("url") or "").strip()
+    if not url or re.search(r"[\s()<>]", url):  # not safe inside (...): show it as text
+        return f"- {label}: {url}"
+    return "- [" + re.sub(r"([\[\]\\])", r"\\\1", label) + f"]({url})"
+
+
 def guide_text(cfg: dict) -> str:
-    """Plain-text version of guidelines + links for emails."""
-    md = cfg.get("guidelines_md") or ""
-    txt = re.sub(r"^#{1,6}\s*", "", md, flags=re.M)
-    txt = re.sub(r"\*\*(.+?)\*\*", r"\1", txt)
+    """Guidelines + links for emails, as Markdown (email bodies are Markdown)."""
+    # one heading level down: the guide sits under a heading in the email
+    txt = re.sub(r"^(#{1,5})(?=\s)", r"#\1", (cfg.get("guidelines_md") or "").strip(), flags=re.M)
     if cfg.get("links"):
-        txt += "\n\nUseful links:\n" + "\n".join(f"  - {ln['label']}: {ln['url']}" for ln in cfg["links"])
+        txt += "\n\n**Useful links:**\n\n" + "\n".join(_md_link(ln) for ln in cfg["links"])
     if cfg.get("contact_email"):
         txt += f"\n\nQuestions? Contact {cfg['contact_email']}."
     return txt.strip()

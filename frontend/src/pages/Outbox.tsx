@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api";
 import { ErrorNote, JobProgress, Modal, fmtDate, useJob } from "../components/ui";
+import { EmailFrame } from "../components/EmailTemplateEditor";
+import { MarkdownToolbar } from "../components/MarkdownToolbar";
 import type { Notification } from "../types";
 
 const FILTERS = [
@@ -147,7 +149,7 @@ export default function Outbox() {
                 <div><label className="label">CC</label><input className="input" value={edit.cc} disabled={!editable} onChange={(e) => setEdit({ ...edit, cc: e.target.value })} placeholder="comma separated" /></div>
               </div>
               <div><label className="label">Subject</label><input className="input" value={edit.subject} disabled={!editable} onChange={(e) => setEdit({ ...edit, subject: e.target.value })} /></div>
-              <div><label className="label">Message</label><textarea className="input font-mono !text-xs" rows={16} value={edit.body} disabled={!editable} onChange={(e) => setEdit({ ...edit, body: e.target.value })} /></div>
+              <MessageEditor value={edit.body} editable={editable} onChange={(body) => setEdit({ ...edit, body })} />
               {edit.error && <ErrorNote error={edit.error} />}
               <div className="flex justify-end gap-2">
                 <button className="btn-ghost" onClick={() => setEdit(null)}>Close</button>
@@ -157,6 +159,34 @@ export default function Outbox() {
           );
         })()}
       </Modal>
+    </div>
+  );
+}
+
+/** An outbox message is Markdown: edit it, or see it as it will be sent. */
+function MessageEditor({ value, editable, onChange }: { value: string; editable: boolean; onChange: (v: string) => void }) {
+  const ref = useRef<HTMLTextAreaElement>(null);
+  const [view, setView] = useState<"edit" | "html" | "text">(editable ? "edit" : "html");
+  const [out, setOut] = useState<{ html: string; text: string } | null>(null);
+  useEffect(() => {
+    if (view === "edit") return;
+    const t = setTimeout(() => { api.post<{ html: string; text: string }>("/api/email/render", { body: value }).then(setOut).catch(() => setOut(null)); }, 150);
+    return () => clearTimeout(t);
+  }, [view, value]);
+  return (
+    <div className="space-y-1">
+      <div className="flex flex-wrap items-end gap-2">
+        <label className="label !mb-0 mr-auto">Message (Markdown)</label>
+        {(["edit", "html", "text"] as const).map((v) => (
+          <button key={v} className={`tab ${view === v ? "tab-active" : ""}`} onClick={() => setView(v)}>
+            {v === "edit" ? (editable ? "Edit" : "Markdown") : v === "html" ? "Formatted" : "Plain text"}</button>))}
+      </div>
+      {view === "edit" && <>
+        {editable && <MarkdownToolbar target={ref} value={value} onChange={onChange} />}
+        <textarea ref={ref} className="input font-mono !text-xs" rows={16} value={value} disabled={!editable} onChange={(e) => onChange(e.target.value)} />
+      </>}
+      {view === "html" && <div className="border border-slate-200 rounded-lg overflow-hidden">{out ? <EmailFrame html={out.html} className="h-[26rem]" /> : <div className="h-[26rem]" />}</div>}
+      {view === "text" && <pre className="border border-slate-200 rounded-lg px-3 py-3 text-[13px] leading-relaxed whitespace-pre-wrap break-words font-sans h-[26rem] overflow-auto">{out?.text}</pre>}
     </div>
   );
 }

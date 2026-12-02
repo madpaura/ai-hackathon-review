@@ -73,6 +73,7 @@ class PreviewIn(BaseModel):
     reason: str = ""
     subject: str | None = None  # unsaved template text; None uses the saved template
     body: str | None = None
+    cc: str | None = None
 
 
 @router.post("/email/preview")
@@ -84,11 +85,23 @@ def preview(body: PreviewIn, db: Session = Depends(get_db), _: User = Depends(re
         raise HTTPException(404, "Import ideas first to preview an email")
     saved = notify.get_templates(db)[body.event]
     tpl = {"subject": saved["subject"] if body.subject is None else body.subject,
-           "body": saved["body"] if body.body is None else body.body}
+           "body": saved["body"] if body.body is None else body.body,
+           "cc": saved.get("cc", "") if body.cc is None else body.cc}
     reason = body.reason or (idea.verdict_reason if body.event in notify.PHASE2_EVENTS else idea.decision_reason) or ""
     out = notify.preview(db, idea, body.event, reason, tpl)
     db.rollback()  # a preview never changes anything
     return out
+
+
+class MarkdownIn(BaseModel):
+    body: str = Field("", max_length=200_000)
+
+
+@router.post("/email/render")
+def render_markdown(body: MarkdownIn, _: User = Depends(require_reviewer)):
+    """How an email body (Markdown) looks when sent: the HTML part and the plain-text part."""
+    from ..services import email_md
+    return {"html": email_md.to_html(body.body), "text": email_md.to_text(body.body)}
 
 
 @router.get("/email/preview-ideas")

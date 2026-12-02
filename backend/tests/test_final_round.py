@@ -41,7 +41,8 @@ def test_final_round_portal(client, admin_headers):
     r = client.post(f"/api/ideas/{idea['id']}/transition", json={"to": "SHORTLISTED", "reason": "Strong"}, headers=H).json()
     note = client.get(f"/api/notifications?idea_id={idea['id']}", headers=H).json()[0]
     assert note["event"] == "SHORTLISTED" and "https://review.example.com/submit/" in note["body"]
-    assert "Demo must show the working product" in note["body"] and "Judging rubric: https://wiki.example.com/rubric" in note["body"]
+    assert "**Demo** must show the working product" in note["body"]
+    assert "- [Judging rubric](https://wiki.example.com/rubric)" in note["body"]
     assert "15 Dec 2099, 18:00 (UTC+05:30)" in note["body"]
     url = client.get(f"/api/final-round/links/{idea['id']}", headers=H).json()["url"]
     assert url in note["body"]

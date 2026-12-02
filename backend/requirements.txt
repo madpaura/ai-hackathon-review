@@ -19,3 +19,4 @@ pytest>=8.0
 cryptography>=43
 aiosmtpd>=1.4   # test-only: local SMTP server
 pypdfium2>=4.30   # render scanned PDF pages for OCR/vision
+markdown>=3.5   # email templates are written in Markdown
