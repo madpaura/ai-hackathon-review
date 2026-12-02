@@ -198,6 +198,8 @@ def preview_ideas(event: str = "", q: str = "", db: Session = Depends(get_db), _
     rows = list(db.scalars(query.order_by(Idea.id).limit(400)))
     if notify.is_custom(event):  # custom emails go to final-round participants
         rows.sort(key=lambda i: (i.status not in PHASE2_STATES, i.id))
+    elif event in notify.SUBMIT_EVENTS:  # teams that have submitted
+        rows.sort(key=lambda i: (i.final_submitted_at is None, i.status not in PHASE2_STATES, i.id))
     else:
         rows.sort(key=lambda i: (want not in (i.final_decision, i.final_verdict), i.id))
     return [{"id": i.id, "project_id": i.project_id, "title": i.title[:120],

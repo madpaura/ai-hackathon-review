@@ -30,8 +30,9 @@ log = logging.getLogger(__name__)
 PHASE1_EVENTS = ("SHORTLISTED", "REJECTED", "ON_HOLD")
 PHASE2_EVENTS = ("WINNER", "FINALIST", "NOT_SELECTED")
 INVITE_EVENTS = ("FINAL_INVITE",)  # manual: "here is your submission link"
-ALL_EVENTS = PHASE1_EVENTS + INVITE_EVENTS + PHASE2_EVENTS
-LINK_EVENTS = ("SHORTLISTED", "FINAL_INVITE")
+SUBMIT_EVENTS = ("SUBMISSION_RECEIVED",)  # sent straight away when a team submits (Final round setting)
+ALL_EVENTS = PHASE1_EVENTS + INVITE_EVENTS + SUBMIT_EVENTS + PHASE2_EVENTS
+LINK_EVENTS = ("SHORTLISTED", "FINAL_INVITE", "SUBMISSION_RECEIVED")
 UNSENT = ("pending", "needs_address", "failed")
 EMAIL_RE = re.compile(r"^[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+$")
 
@@ -89,6 +90,20 @@ Upload them here. No login is needed:
 {{final_round_guide}}
 
 > Keep this link private: anyone with it can upload on behalf of your team.
+
+{{from_name}}""",
+    },
+    "SUBMISSION_RECEIVED": {
+        "subject": "Received: your final submission for \"{{title}}\" · {{hackathon_name}}",
+        "body": """Hi {{first_name}},
+
+Thank you! We have received the final submission for **"{{title}}"** ({{project_id}}).
+
+{{submission_summary}}
+
+{{after_submit_note}}
+
+If you did not submit this, contact the organisers straight away.
 
 {{from_name}}""",
     },
@@ -155,6 +170,8 @@ EMAIL_PLACEHOLDERS: list[tuple[str, str]] = [
     ("final_deadline", "Final submission deadline"), ("app_url", "Portal link"), ("from_name", "From name"),
     ("submission_link", "Final-round submission link (Shortlisted and Submission link emails)"),
     ("final_round_guide", "Final-round guide text (Shortlisted and Submission link emails)"),
+    ("submission_summary", "Table of the files and links the team submitted, with the time (Submission received email)"),
+    ("after_submit_note", "\"Your entry is now locked…\" or \"You can still replace files…\" (Submission received email)"),
 ]
 PLACEHOLDERS = [k for k, _ in EMAIL_PLACEHOLDERS]
 # Every other idea field, by group. `internal` groups hold panel data: check before sending to submitters.
@@ -422,8 +439,20 @@ def context(idea: Idea, event: str, reason: str, cfg: dict, db: Session | None =
         "final_deadline": cfg.get("final_deadline") or "",
         "deadline_line": f"Please submit by {cfg['final_deadline']}.\n" if cfg.get("final_deadline") else "",
         "app_url": cfg.get("app_url") or "", "from_name": cfg.get("from_name") or "The review panel",
-        "submission_link": "", "final_round_guide": "",
-    } | (_final_round_ctx(db, idea, event, cfg, preview) if db is not None and event in LINK_EVENTS else {})
+        "submission_link": "", "final_round_guide": "", "submission_summary": "", "after_submit_note": "",
+    } | (_final_round_ctx(db, idea, event, cfg, preview) if db is not None and event in LINK_EVENTS else {}) \
+      | (_submitted_ctx(db, idea) if db is not None and event in SUBMIT_EVENTS else {})
+
+
+_SUBMIT_KEYS = {"submission_summary", "after_submit_note"}
+
+
+def _submitted_ctx(db: Session, idea: Idea) -> dict[str, str]:
+    from . import final_round as fr
+    from ..models import SubmissionLink
+    fcfg = fr.get_config(db)
+    link = db.scalar(select(SubmissionLink).where(SubmissionLink.idea_id == idea.id))
+    return {"submission_summary": fr.submission_summary(db, idea, fcfg), "after_submit_note": fr.after_submit_note(fcfg, link)}
 
 
 _LINK_KEYS = {"submission_link", "final_round_guide"}  # only these need (and create) a submission link
@@ -556,6 +585,8 @@ def _build(db: Session, idea: Idea, event: str, reason: str, tpl: dict | None = 
     used = used_keys(tpl["subject"], tpl["body"], tpl.get("cc", ""))
     if is_custom(event) and used & _LINK_KEYS:  # a custom email to a finalist may carry their submission link
         ctx |= _final_round_ctx(db, idea, event, cfg, preview)
+    if is_custom(event) and used & _SUBMIT_KEYS:
+        ctx |= _submitted_ctx(db, idea)
     extra = used - set(ctx)
     if extra:
         ctx |= idea_values(db, idea, extra)
@@ -598,6 +629,10 @@ def sample_idea(db: Session, event: str) -> Idea | None:
         from ..state import PHASE2_STATES
         return db.scalar(select(Idea).where(Idea.status.in_(PHASE2_STATES)).order_by(Idea.project_id).limit(1)) \
             or db.scalar(select(Idea).order_by(Idea.id).limit(1))
+    if event in SUBMIT_EVENTS:
+        return db.scalar(select(Idea).where(Idea.final_submitted_at.is_not(None)).order_by(Idea.id).limit(1)) \
+            or db.scalar(select(Idea).where(Idea.final_decision == "SHORTLISTED").order_by(Idea.id).limit(1)) \
+            or db.scalar(select(Idea).order_by(Idea.id).limit(1))
     col = Idea.final_verdict if event in PHASE2_EVENTS else Idea.final_decision
     want = "SHORTLISTED" if event in INVITE_EVENTS else event
     return db.scalar(select(Idea).where(col == want).order_by(Idea.id).limit(1)) \
@@ -608,6 +643,8 @@ def sample_idea(db: Session, event: str) -> Idea | None:
 def _group(event: str) -> tuple[str, ...]:
     if event in INVITE_EVENTS:
         return INVITE_EVENTS
+    if event in SUBMIT_EVENTS:
+        return SUBMIT_EVENTS
     return PHASE1_EVENTS if event in PHASE1_EVENTS else PHASE2_EVENTS
 
 
@@ -717,6 +754,21 @@ def send_test(db: Session, to: str) -> None:
     with _connect(cfg) as server:
         server.send_message(_message(cfg, to, "", f"Test email from {cfg.get('hackathon_name')} review system",
                                      "This is a test message. SMTP settings are working."))
+
+
+def email_ready(db: Session) -> bool:
+    cfg = get_config(db)
+    return bool(cfg.get("host") and cfg.get("from_email"))
+
+
+def send_direct(db: Session, to: str, subject: str, body: str) -> None:
+    """Send one message now, outside the Outbox (for one-time codes, which must not be stored).
+    Raises SMTPConfigError, smtplib.SMTPException or OSError."""
+    cfg = get_config(db)
+    if not EMAIL_RE.match(to or ""):
+        raise SMTPConfigError("No valid recipient address")
+    with _connect(cfg) as server:
+        server.send_message(_message(cfg, to, "", subject, body))
 
 
 def send_ids(ids: list[int], actor: str, progress=None, should_stop=None) -> dict:

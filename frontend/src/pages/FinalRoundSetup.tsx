@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import { api } from "../api";
+import { Link } from "react-router-dom";
 import { ErrorNote, Markdown, fmtDate } from "../components/ui";
 
 interface Cfg {
   portal_open: boolean; deadline: string; allow_late: boolean; title: string; guidelines_md: string;
   links: { label: string; url: string }[]; contact_email: string; portal_base_url: string;
   required: Record<string, boolean>; max_mb: Record<string, number>;
+  lock_after_submit: boolean; confirm_email: boolean; require_email_code: boolean;
 }
 interface Spec { label: string; ext: string[]; hint: string }
 
@@ -36,7 +38,9 @@ export default function FinalRoundSetup() {
   const [preview, setPreview] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [msg, setMsg] = useState("");
-  const load = useCallback(() => api.get<{ config: Cfg; artifacts: Record<string, Spec> }>("/api/final-round/config").then((r) => { setCfg(r.config); setSpecs(r.artifacts); }), []);
+  const [emailReady, setEmailReady] = useState(true);
+  const load = useCallback(() => api.get<{ config: Cfg; artifacts: Record<string, Spec>; email_ready: boolean }>("/api/final-round/config")
+    .then((r) => { setCfg(r.config); setSpecs(r.artifacts); setEmailReady(r.email_ready); }), []);
   useEffect(() => { load(); }, [load]);
   if (!cfg) return null;
   const set = (p: Partial<Cfg>) => setCfg({ ...cfg, ...p });
@@ -99,6 +103,21 @@ export default function FinalRoundSetup() {
             </tr>))}</tbody></table>
         <p className="text-xs text-muted">File contents are checked against the type (not just the extension). Archives are never unpacked on upload. Demo videos are capped at 100 MB.</p>
       </div>
+      <div className="card p-4 space-y-3">
+        <div className="font-semibold">Protection &amp; confirmation</div>
+        <label className="flex gap-2 items-start text-sm"><input type="checkbox" className="mt-1" checked={cfg.lock_after_submit} onChange={(e) => set({ lock_after_submit: e.target.checked })} />
+          <span><b>Lock an entry when the team submits</b><br /><span className="text-xs text-muted">After Submit, files and details can't be changed (by the team or anyone else with the link). Unlock a team in Final Round → Submissions &amp; links.</span></span></label>
+        <label className="flex gap-2 items-start text-sm"><input type="checkbox" className="mt-1" checked={cfg.confirm_email} onChange={(e) => set({ confirm_email: e.target.checked })} />
+          <span><b>Email the team a confirmation when they submit</b><br /><span className="text-xs text-muted">Lists every file and link received, with the time. Sent straight away (not held in the Outbox) to the idea's email address.
+            Edit the wording in <Link className="underline" to="/admin?tab=email">Admin → Email templates → Submission received</Link>.</span></span></label>
+        <label className="flex gap-2 items-start text-sm"><input type="checkbox" className="mt-1" checked={cfg.require_email_code} onChange={(e) => set({ require_email_code: e.target.checked })} />
+          <span><b>Require a 6-digit email code before changes</b><br /><span className="text-xs text-muted">Anyone with the link can read the guidelines, but uploading, removing, saving details or submitting needs a code emailed to the idea's address.
+            Each code works for 10 minutes (5 tries); a confirmed browser stays confirmed for 12 hours. Makes a forwarded or leaked link useless on its own.</span></span></label>
+        {(cfg.require_email_code || cfg.confirm_email) && !emailReady && <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">
+          Email is not set up yet (Admin → Email → SMTP server). {cfg.require_email_code ? "Teams won't be able to get a code, so they can't upload." : "Confirmation emails will fail until it is."}</div>}
+        <p className="text-xs text-muted">Always on: rate limits per team link and per address, blocking of addresses that try many invalid links, at most three uploads at once per team, and an activity log per link (Final Round → Submissions &amp; links → Activity).</p>
+      </div>
+
       <ErrorNote error={err} />{msg && <div className="text-sm text-emerald-700">{msg}</div>}
       <div className="flex justify-end"><button className="btn-primary" onClick={() => save()}>Save final round setup</button></div>
     </div>

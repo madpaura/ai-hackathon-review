@@ -1,28 +1,35 @@
 """Final round: admin setup + per-idea links (auth) and the public no-login submission portal."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
+import logging
+import smtplib
+from dataclasses import dataclass
+from datetime import timedelta
+
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..auth import require_admin, require_reviewer
 from ..db import get_db
 from ..deps import get_idea
-from ..models import Attachment, AuditEvent, Idea, SubmissionLink, User, now
+from ..config import get_settings
+from ..models import Attachment, AuditEvent, Idea, SubmissionActivity, SubmissionLink, User, now
 from ..services import final_round as fr
-from ..services import jobs, notify
+from ..services import guard, jobs, notify
 from ..state import PHASE2_STATES
 
 admin = APIRouter(prefix="/api/final-round", tags=["final-round"])
 public = APIRouter(prefix="/api/public/submission", tags=["public"])
 LINK_STATES = ("SHORTLISTED", "AWAITING_FINAL", "FINAL_SUBMITTED", "AI_EVALUATED", "IN_FINAL_REVIEW")
+log = logging.getLogger(__name__)
 
 
 # ======================= admin =======================
 @admin.get("/config")
 def get_config(db: Session = Depends(get_db), _: User = Depends(require_reviewer)):
-    return {"config": fr.get_config(db), "artifacts": fr.ARTIFACTS}
+    return {"config": fr.get_config(db), "artifacts": fr.ARTIFACTS, "email_ready": notify.email_ready(db)}
 
 
 @admin.put("/config")
@@ -35,6 +42,7 @@ def list_links(db: Session = Depends(get_db), _: User = Depends(require_reviewer
     cfg = fr.get_config(db)
     links = {lk.idea_id: lk for lk in db.scalars(select(SubmissionLink))}
     out = []
+    flags = fr.alerts(db, [lk.id for lk in links.values()]) if links else {}
     for idea in db.scalars(select(Idea).where(Idea.status.in_(PHASE2_STATES)).order_by(Idea.project_id)):
         lk = links.get(idea.id)
         arts = fr.artifacts_of(db, idea)
@@ -42,12 +50,28 @@ def list_links(db: Session = Depends(get_db), _: User = Depends(require_reviewer
         out.append({"idea_id": idea.id, "project_id": idea.project_id, "title": idea.title, "status": idea.status,
                     "submitter": idea.employee_name, "email": idea.submitter_email,
                     "has_link": bool(lk), "active": bool(lk and lk.active), "can_upload": can, "reason": reason,
+                    "locked": bool(lk and lk.locked), "alerts": flags.get(lk.id, []) if lk else [],
                     "last_access_at": fr.iso(lk.last_access_at) if lk else None,
                     "access_count": lk.access_count if lk else 0,
                     "submitted_at": fr.iso(lk.submitted_at) if lk else None,
                     "artifacts": {k: bool(v) for k, v in arts.items()}})
     return {"portal_open": cfg["portal_open"], "deadline": cfg["deadline"], "deadline_passed": fr.deadline_passed(cfg),
-            "links": out}
+            "require_email_code": cfg["require_email_code"], "lock_after_submit": cfg["lock_after_submit"],
+            "proxy_hint": _proxy_hint(db), "links": out}
+
+
+def _proxy_hint(db: Session) -> str:
+    """Every team seeming to come from one address usually means a proxy: limits would then hit them all at once."""
+    if get_settings().proxy_hops:
+        return ""
+    since = now() - timedelta(days=7)
+    n_links, n_ips, ip = db.execute(select(func.count(func.distinct(SubmissionActivity.link_id)),
+                                           func.count(func.distinct(SubmissionActivity.ip)), func.max(SubmissionActivity.ip))
+                                    .where(SubmissionActivity.at >= since, SubmissionActivity.ip != "")).one()
+    if n_links >= 3 and n_ips == 1:
+        return (f"Every team's visits come from one address ({ip}). If this app is behind a proxy or load balancer, "
+                "set HRS_PROXY_HOPS=1 and restart, so rate limits apply to each team separately.")
+    return ""
 
 
 class IdsIn(BaseModel):
@@ -65,6 +89,37 @@ def activate(body: IdsIn, db: Session = Depends(get_db), user: User = Depends(re
             n += 1
     db.commit()
     return {"updated": n}
+
+
+@admin.post("/links/unlock")
+def unlock(body: IdsIn, db: Session = Depends(get_db), user: User = Depends(require_reviewer)):
+    """Let teams that submitted (and were locked) change their entry again."""
+    n = 0
+    for iid in body.ids:
+        idea = db.get(Idea, iid)
+        link = db.scalar(select(SubmissionLink).where(SubmissionLink.idea_id == iid)) if idea else None
+        if link and fr.unlock(db, idea, link, user.username):
+            n += 1
+    db.commit()
+    return {"updated": n}
+
+
+@admin.get("/links/{idea_id}/activity")
+def activity(idea_id: int, db: Session = Depends(get_db), _: User = Depends(require_reviewer)):
+    idea = get_idea(db, idea_id)
+    link = db.scalar(select(SubmissionLink).where(SubmissionLink.idea_id == idea.id))
+    if not link:
+        return {"events": [], "addresses": [], "alerts": [], "locked": False, "active": False}
+    rows = list(db.scalars(select(SubmissionActivity).where(SubmissionActivity.link_id == link.id)
+                           .order_by(SubmissionActivity.id.desc()).limit(300)))
+    ips = db.execute(select(SubmissionActivity.ip, func.count(), func.max(SubmissionActivity.at))
+                     .where(SubmissionActivity.link_id == link.id, SubmissionActivity.ip != "")
+                     .group_by(SubmissionActivity.ip).order_by(func.max(SubmissionActivity.at).desc())).all()
+    return {"project_id": idea.project_id, "title": idea.title, "active": link.active, "locked": link.locked,
+            "submitted_at": fr.iso(link.submitted_at), "alerts": fr.alerts(db, [link.id]).get(link.id, []),
+            "addresses": [{"ip": ip, "count": n, "last": fr.iso(last)} for ip, n, last in ips],
+            "events": [{"at": fr.iso(a.at), "ip": a.ip, "user_agent": a.user_agent, "action": a.action,
+                        "detail": a.detail} for a in rows]}
 
 
 @admin.get("/links/{idea_id}")
@@ -125,18 +180,68 @@ def invite(body: IdsIn, db: Session = Depends(get_db), user: User = Depends(requ
 
 
 # ======================= public portal (no login) =======================
-def _ctx(db: Session, token: str):
+@dataclass
+class Ctx:
+    link: SubmissionLink
+    idea: Idea
+    cfg: dict
+    ip: str
+    ua: str
+
+
+def _ctx(db: Session, token: str, request: Request) -> Ctx:
+    ip = guard.client_ip(request)
+    guard.check_blocked(ip)
     hit = fr.resolve(db, token)
     if not hit:
+        guard.bad_token(ip)  # many unknown links from one address: block it for a while
         raise HTTPException(404, "This submission link is not valid. Check the link in your email or contact the organisers.")
     link, idea = hit
-    cfg = fr.get_config(db)
-    return link, idea, cfg
+    return Ctx(link, idea, fr.get_config(db), ip, guard.user_agent(request))
 
 
-def _view(db: Session, link: SubmissionLink, idea: Idea, cfg: dict) -> dict:
+def _limit(db: Session, c: Ctx, *rules: tuple[str, object]) -> None:
+    """Apply rate limits; a refusal is logged (at most once a minute per link) so admins can see it."""
+    try:
+        for rule, key in rules:
+            guard.check(rule, str(key))
+    except HTTPException:
+        if not guard.limiter.hit(f"log-limited|{c.link.id}", 1, 60):
+            fr.log(db, c.link, "rate_limited", c.ip, c.ua, detail=rules[0][0].split(":")[0])
+            db.commit()
+        raise
+
+
+def _require_open(c: Ctx) -> None:
+    can, reason = fr.access_state(c.cfg, c.link, c.idea)
+    if not can:
+        msg = {"portal_closed": "Submissions are not open yet.", "link_inactive": "Your submission link has not been activated yet.",
+               "deadline_passed": "The submission deadline has passed.",
+               "submitted_locked": "Your entry has been submitted and is locked. Contact the organisers if you need to change it.",
+               "closed_decided": "Submissions are closed for this idea."}.get(reason, "Submissions are closed.")
+        raise HTTPException(403, msg)
+
+
+SESSION_HEADER = "x-submit-session"
+
+
+def _verified(c: Ctx, request: Request) -> bool:
+    return not c.cfg.get("require_email_code") or fr.session_ok(c.link, request.headers.get(SESSION_HEADER))
+
+
+def _require_verified(c: Ctx, request: Request) -> None:
+    if not _verified(c, request):
+        raise HTTPException(401, "Enter the code we email you before making changes.")
+
+
+def _email_hint(db: Session, idea: Idea) -> str:
+    return fr.mask_email(notify.resolve_recipient(idea, notify.get_config(db)))
+
+
+def _view(db: Session, link: SubmissionLink, idea: Idea, cfg: dict, verified: bool = False) -> dict:
     can, reason = fr.access_state(cfg, link, idea)
     first = (idea.employee_name or "").split(" ")[0]
+    code = bool(cfg.get("require_email_code"))
     return {
         "idea": {"project_id": idea.project_id, "title": idea.title, "team": idea.team_name or idea.team,
                  "submitter_first_name": first, "status": idea.status},
@@ -147,33 +252,112 @@ def _view(db: Session, link: SubmissionLink, idea: Idea, cfg: dict) -> dict:
         "artifacts_spec": {k: {"label": v["label"], "ext": v["ext"], "hint": v["hint"]} for k, v in fr.ARTIFACTS.items()},
         "artifacts": fr.artifacts_of(db, idea),
         "repo_url": idea.repo_url, "video_url": idea.video_url, "notes": link.notes,
-        "submitted_at": fr.iso(link.submitted_at),
+        "submitted_at": fr.iso(link.submitted_at), "locked": bool(link.locked),
+        "lock_after_submit": bool(cfg.get("lock_after_submit")), "confirm_email": bool(cfg.get("confirm_email")),
+        "code_required": code, "verified": verified or not code,
+        "email_hint": _email_hint(db, idea) if code else "", "code_minutes": fr.CODE_MINUTES,
     }
 
 
 @public.get("/{token}")
-def view(token: str, db: Session = Depends(get_db)):
-    link, idea, cfg = _ctx(db, token)
-    link.last_access_at, link.access_count = now(), (link.access_count or 0) + 1
+def view(token: str, request: Request, db: Session = Depends(get_db)):
+    c = _ctx(db, token, request)
+    _limit(db, c, ("view:ip", c.ip))
+    c.link.last_access_at, c.link.access_count = now(), (c.link.access_count or 0) + 1
+    fr.log_view(db, c.link, c.ip, c.ua)
     db.commit()
-    return _view(db, link, idea, cfg)
+    return _view(db, c.link, c.idea, c.cfg, _verified(c, request))
 
 
-def _require_open(link, idea, cfg):
-    can, reason = fr.access_state(cfg, link, idea)
-    if not can:
-        msg = {"portal_closed": "Submissions are not open yet.", "link_inactive": "Your submission link has not been activated yet.",
-               "deadline_passed": "The submission deadline has passed.",
-               "closed_decided": "Submissions are closed for this idea."}.get(reason, "Submissions are closed.")
-        raise HTTPException(403, msg)
+# ---- one-time email code ----
+@public.post("/{token}/code")
+def send_code(token: str, request: Request, db: Session = Depends(get_db)):
+    c = _ctx(db, token, request)
+    if not c.cfg.get("require_email_code"):
+        raise HTTPException(400, "This portal does not use email codes.")
+    _require_open(c)
+    ncfg = notify.get_config(db)
+    to = notify.resolve_recipient(c.idea, ncfg)
+    if not to:
+        raise HTTPException(409, "There is no email address on file for your team. Contact the organisers.")
+    _limit(db, c, ("code_send:link", c.link.id), ("code_send:link:hour", c.link.id), ("code_send:ip:hour", c.ip))
+    code = fr.new_code(c.link)
+    db.commit()  # don't hold the database while talking to the mail server
+    first = (c.idea.employee_name or "").split(" ")[0] or "there"
+    body = (f"Hi {first},\n\nYour code for the final submission of **\"{c.idea.title}\"** ({c.idea.project_id}) is:\n\n"
+            f"## {code}\n\nIt works for {fr.CODE_MINUTES} minutes. Do not share it.\n\n"
+            "If you did not ask for this code, ignore this email and tell the organisers: "
+            "someone else may have your team's submission link.\n\n"
+            f"{ncfg.get('from_name') or 'The review panel'}")
+    try:
+        notify.send_direct(db, to, f"{code} is your submission code · {ncfg.get('hackathon_name') or 'AI Hackathon'}", body)
+    except (notify.SMTPConfigError, smtplib.SMTPException, OSError) as e:
+        log.warning("Could not send a submission code for %s: %s", c.idea.project_id, e)
+        fr.log(db, c.link, "code_failed", c.ip, c.ua, detail=str(e)[:200])
+        db.commit()
+        raise HTTPException(503, "We could not send the email right now. Try again in a minute, or contact the organisers.") from e
+    hint = fr.mask_email(to)
+    fr.log(db, c.link, "code_sent", c.ip, c.ua, detail=f"to {hint}")
+    db.commit()
+    return {"sent_to": hint, "minutes": fr.CODE_MINUTES}
 
 
+class CodeIn(BaseModel):
+    code: str = Field(max_length=12)
+
+
+@public.post("/{token}/code/verify")
+def verify_code(token: str, body: CodeIn, request: Request, db: Session = Depends(get_db)):
+    c = _ctx(db, token, request)
+    _limit(db, c, ("code_check:ip", c.ip))
+    result = fr.check_code(c.link, body.code)
+    if result == "ok":
+        fr.log(db, c.link, "code_ok", c.ip, c.ua)
+        db.commit()
+        return {"session": fr.new_session(c.link), "hours": fr.SESSION_HOURS}
+    if result != "expired":
+        fr.log(db, c.link, "code_wrong", c.ip, c.ua)
+    db.commit()
+    left = fr.CODE_TRIES - (c.link.code_attempts or 0)
+    raise HTTPException(400, {
+        "wrong": f"That code is not right. {left} {'try' if left == 1 else 'tries'} left.",
+        "spent": "Too many wrong codes. Ask for a new code.",
+        "expired": "That code has expired or was already used. Ask for a new code.",
+    }[result])
+
+
+# ---- changes ----
 @public.post("/{token}/upload/{artifact}")
-async def upload(token: str, artifact: str, request: Request, file: UploadFile = File(...), db: Session = Depends(get_db)):
-    link, idea, cfg = _ctx(db, token)
-    _require_open(link, idea, cfg)
-    cl = request.headers.get("content-length")
-    att = await fr.save_upload(db, idea, link, artifact, file, int(cl) if cl and cl.isdigit() else None, cfg)
+async def upload(token: str, artifact: str, request: Request, db: Session = Depends(get_db)):
+    c = _ctx(db, token, request)
+    _limit(db, c, ("upload:ip", c.ip), ("upload:ip:hour", c.ip), ("upload:link", c.link.id), ("upload:link:hour", c.link.id))
+    _require_open(c)
+    _require_verified(c, request)
+    if artifact not in fr.ARTIFACTS:
+        raise HTTPException(400, "Unknown artifact type")
+    # decide before reading the body, so oversized or unwanted uploads are refused cheaply
+    cl = request.headers.get("content-length", "")
+    if not cl.isdigit():
+        raise HTTPException(411, "Upload size missing. Please upload from the submission page.")
+    cap = int(c.cfg["max_mb"][artifact] * 1024 * 1024)
+    if int(cl) > cap + 1024 * 1024:
+        raise HTTPException(413, f"{fr.ARTIFACTS[artifact]['label']} is larger than {c.cfg['max_mb'][artifact]} MB")
+    allowance = 3 * sum(int(mb * 1024 * 1024) for mb in c.cfg["max_mb"].values())  # per team per 24 h
+    if wait := guard.limiter.hit(f"bytes|{c.link.id}", allowance, 86400, cost=int(cl)):
+        fr.log(db, c.link, "rate_limited", c.ip, c.ua, detail="daily upload allowance")
+        db.commit()
+        raise guard.too_many(wait, "Your team has uploaded a lot today")
+    with guard.upload_slot(c.link.id):
+        from starlette.datastructures import UploadFile as StarletteUpload
+        form = await request.form(max_files=1, max_fields=4)
+        try:
+            file = form.get("file")
+            if not isinstance(file, StarletteUpload):
+                raise HTTPException(400, "No file received")
+            att = await fr.save_upload(db, c.idea, c.link, artifact, file, int(cl), c.cfg)
+        finally:
+            await form.close()
+    fr.log(db, c.link, "upload", c.ip, c.ua, detail=f"{fr.ARTIFACTS[artifact]['label']}: {att.filename} ({fr._fmt_size(att.size_bytes)})")
     db.commit()
     # quick checks the team can act on before the deadline (no lock held, off the event loop)
     from pathlib import Path
@@ -182,23 +366,26 @@ async def upload(token: str, artifact: str, request: Request, file: UploadFile =
     checks = await run_in_threadpool(check_file, att.kind, Path(att.stored_path))
     att.meta = {**(att.meta or {}), "checks": checks}
     db.commit()
-    return _view(db, link, idea, cfg)
+    return _view(db, c.link, c.idea, c.cfg, True)
 
 
 @public.delete("/{token}/files/{artifact}")
-def remove(token: str, artifact: str, db: Session = Depends(get_db)):
-    link, idea, cfg = _ctx(db, token)
-    _require_open(link, idea, cfg)
+def remove(token: str, artifact: str, request: Request, db: Session = Depends(get_db)):
+    c = _ctx(db, token, request)
+    _limit(db, c, ("write:ip", c.ip), ("write:link", c.link.id))
+    _require_open(c)
+    _require_verified(c, request)
     from pathlib import Path
-    for a in db.scalars(select(Attachment).where(Attachment.idea_id == idea.id, Attachment.phase == 2,
+    for a in db.scalars(select(Attachment).where(Attachment.idea_id == c.idea.id, Attachment.phase == 2,
                                                  Attachment.source.like(f"portal:{artifact}:%"))):
         if a.stored_path:
             Path(a.stored_path).unlink(missing_ok=True)
         db.delete(a)
-    db.add(AuditEvent(actor_name=f"submitter:{idea.project_id}", action="final_round.remove", target=idea.project_id,
+    db.add(AuditEvent(actor_name=f"submitter:{c.idea.project_id}", action="final_round.remove", target=c.idea.project_id,
                       details={"artifact": artifact}))
+    fr.log(db, c.link, "remove", c.ip, c.ua, detail=fr.ARTIFACTS.get(artifact, {}).get("label", artifact))
     db.commit()
-    return _view(db, link, idea, cfg)
+    return _view(db, c.link, c.idea, c.cfg, True)
 
 
 class DetailsIn(BaseModel):
@@ -208,12 +395,17 @@ class DetailsIn(BaseModel):
 
 
 @public.post("/{token}/details")
-def details(token: str, body: DetailsIn, db: Session = Depends(get_db)):
-    link, idea, cfg = _ctx(db, token)
-    _require_open(link, idea, cfg)
+def details(token: str, body: DetailsIn, request: Request, db: Session = Depends(get_db)):
+    c = _ctx(db, token, request)
+    _limit(db, c, ("write:ip", c.ip), ("write:link", c.link.id))
+    _require_open(c)
+    _require_verified(c, request)
+    idea, link = c.idea, c.link
     for u in (body.repo_url, body.video_url):
         if u and not (u.startswith("https://") or u.startswith("http://") or u.startswith("git@")):
             raise HTTPException(400, "Links must start with https://, http:// or git@")
+    changed = (idea.repo_url or "", idea.video_url or "", link.notes or "") != \
+        (body.repo_url.strip(), body.video_url.strip(), body.notes.strip())
     idea.repo_url, idea.video_url, link.notes = body.repo_url.strip(), body.video_url.strip(), body.notes.strip()
     # keep phase-2 link attachments in sync for the evaluator (source = the URL itself)
     for a in db.scalars(select(Attachment).where(Attachment.idea_id == idea.id, Attachment.phase == 2)):
@@ -222,14 +414,29 @@ def details(token: str, body: DetailsIn, db: Session = Depends(get_db)):
     for kind, url, tag in (("code", idea.repo_url, "repo_link"), ("video", idea.video_url, "video_link")):
         if url:
             db.add(Attachment(idea_id=idea.id, phase=2, kind=kind, source=url[:2000], filename=url[-200:], meta={"artifact": tag}))
+    if changed:
+        fr.log(db, link, "details", c.ip, c.ua)
     db.commit()
-    return _view(db, link, idea, cfg)
+    return _view(db, link, idea, c.cfg, True)
 
 
 @public.post("/{token}/submit")
-def submit(token: str, db: Session = Depends(get_db)):
-    link, idea, cfg = _ctx(db, token)
-    _require_open(link, idea, cfg)
-    fr.submit(db, idea, link, cfg)
+def submit(token: str, request: Request, db: Session = Depends(get_db)):
+    c = _ctx(db, token, request)
+    _limit(db, c, ("submit:link", c.link.id))
+    _require_open(c)
+    _require_verified(c, request)
+    fr.submit(db, c.idea, c.link, c.cfg)
+    fr.log(db, c.link, "submit", c.ip, c.ua, detail="locked" if c.link.locked else "")
+    note = None
+    last = fr._aware(c.link.confirm_sent_at)
+    if c.cfg.get("confirm_email") and (not last or (now() - last).total_seconds() >= fr.CONFIRM_EVERY):
+        note = notify.queue(db, c.idea, "SUBMISSION_RECEIVED", "", f"submitter:{c.idea.project_id}", force=True)
+        c.link.confirm_sent_at = now()
     db.commit()
-    return _view(db, link, idea, cfg)
+    out = _view(db, c.link, c.idea, c.cfg, True)
+    out["confirmation_to"] = ""
+    if note is not None and note.status == "pending":  # sent straight away, whatever the Outbox setting
+        jobs.submit("email_send", {"ids": [note.id]}, f"submitter:{c.idea.project_id}")
+        out["confirmation_to"] = fr.mask_email(note.to_email)
+    return out

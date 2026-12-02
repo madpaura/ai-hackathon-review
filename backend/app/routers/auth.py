@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.security import OAuth2PasswordRequestForm
 from pydantic import BaseModel
 from sqlalchemy import select
@@ -7,6 +7,7 @@ from sqlalchemy.orm import Session
 from ..auth import ROLES, create_token, get_current_user, hash_password, require_admin, verify_password
 from ..db import get_db
 from ..models import AuditEvent, User
+from ..services import guard
 
 router = APIRouter(prefix="/api", tags=["auth"])
 
@@ -17,10 +18,16 @@ def user_out(u: User) -> dict:
 
 
 @router.post("/auth/login")
-def login(form: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
+def login(request: Request, form: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
+    keys = guard.login_check(request, form.username)  # 429 while locked out
     u = db.scalar(select(User).where(User.username == form.username))
     if not u or not u.active or not verify_password(form.password, u.password_hash):
+        if guard.login_failed(keys):
+            db.add(AuditEvent(actor_name=form.username[:100], action="auth.lockout", target=form.username[:100],
+                              details={"ip": guard.client_ip(request), "minutes": guard.BLOCK_SECONDS // 60}))
+            db.commit()
         raise HTTPException(401, "Incorrect username or password")
+    guard.login_ok(keys)
     return {"access_token": create_token(u), "token_type": "bearer", "user": user_out(u)}
 
 

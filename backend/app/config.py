@@ -58,6 +58,13 @@ class Settings(BaseSettings):
     backup_scheduler: bool = True
     worker_threads: int = 4
 
+    # Behind a reverse proxy (nginx, a load balancer) every request seems to come from the proxy, so rate
+    # limits would lump all teams together. Set to the number of proxies in front of the app (usually 1)
+    # to take the client address from X-Forwarded-For instead. Leave 0 when clients connect directly.
+    proxy_hops: int = 0
+    # Uploads to the public submission portal that may run at the same time (all teams together)
+    public_upload_slots: int = 16
+
     @property
     def files_dir(self) -> Path:
         return self.data_dir / "files"

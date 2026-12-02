@@ -549,3 +549,22 @@ class SubmissionLink(Base):
     access_count: Mapped[int] = mapped_column(Integer, default=0)
     submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     notes: Mapped[str] = mapped_column(Text, default="")  # submitter's notes to the panel
+    locked: Mapped[bool] = mapped_column(Boolean, default=False)  # submitted and locked: no changes until an admin unlocks
+    # one-time email code (only when the final round requires it): HMAC of the code, never the code itself
+    code_hash: Mapped[str] = mapped_column(String(64), default="")
+    code_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    code_attempts: Mapped[int] = mapped_column(Integer, default=0)
+    confirm_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class SubmissionActivity(Base):
+    """Who did what with a submission link: address, browser, action. Shown to admins to spot misuse."""
+    __tablename__ = "submission_activity"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    link_id: Mapped[int] = mapped_column(ForeignKey("submission_links.id", ondelete="CASCADE"), index=True)
+    idea_id: Mapped[int] = mapped_column(Integer, index=True)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, index=True)
+    ip: Mapped[str] = mapped_column(String(64), default="")
+    user_agent: Mapped[str] = mapped_column(String(300), default="")
+    action: Mapped[str] = mapped_column(String(40))
+    detail: Mapped[str] = mapped_column(String(500), default="")

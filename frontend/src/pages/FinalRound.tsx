@@ -210,11 +210,13 @@ function FinalSettings({ onSaved }: { onSaved: () => void }) {
 interface LinkRow {
   idea_id: number; project_id: string; title: string; status: string; submitter: string; email: string; has_link: boolean;
   active: boolean; can_upload: boolean; reason: string; last_access_at: string | null; access_count: number;
-  submitted_at: string | null; artifacts: Record<string, boolean>;
+  submitted_at: string | null; artifacts: Record<string, boolean>; locked: boolean; alerts: string[];
 }
 
 function Submissions({ onChange }: { onChange: () => void }) {
-  const [data, setData] = useState<{ portal_open: boolean; deadline: string; deadline_passed: boolean; links: LinkRow[] } | null>(null);
+  const [data, setData] = useState<{ portal_open: boolean; deadline: string; deadline_passed: boolean; require_email_code: boolean;
+    lock_after_submit: boolean; proxy_hint: string; links: LinkRow[] } | null>(null);
+  const [activityFor, setActivityFor] = useState<LinkRow | null>(null);
   const [sel, setSel] = useState<Set<number>>(new Set());
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState<string | null>(null);
@@ -238,19 +240,26 @@ function Submissions({ onChange }: { onChange: () => void }) {
     load();
   }
   const counts = { active: data.links.filter((l) => l.active).length, submitted: data.links.filter((l) => l.submitted_at).length, visited: data.links.filter((l) => l.access_count > 0).length };
-  const reason: Record<string, string> = { open: "uploads open", portal_closed: "portal closed", link_inactive: "link not activated", deadline_passed: "deadline passed", no_link: "no link yet", closed_decided: "decided" };
+  const reason: Record<string, string> = { open: "uploads open", portal_closed: "portal closed", link_inactive: "link not activated", deadline_passed: "deadline passed", no_link: "no link yet", closed_decided: "decided", submitted_locked: "submitted · locked" };
+  const flagged = data.links.filter((l) => l.alerts.length).length;
   return (
     <div className="space-y-3 overflow-auto">
       <div className={`rounded-lg border px-3 py-2 text-sm flex flex-wrap gap-3 items-center ${data.portal_open ? "border-emerald-200 bg-emerald-50" : "border-amber-200 bg-amber-50"}`}>
         <b>Portal {data.portal_open ? "open" : "closed"}</b>
         {data.deadline && <span>Deadline {fmtDate(data.deadline)}{data.deadline_passed ? " (passed)" : ""}</span>}
         <span>{counts.active}/{data.links.length} links active · {counts.visited} visited · {counts.submitted} submitted</span>
+        {data.require_email_code && <span className="chip bg-brand-50 text-brand-700" title="Changes need a 6-digit code emailed to the idea's address">email code on</span>}
+        {data.lock_after_submit && <span className="chip bg-slate-100 text-slate-700" title="Submitting locks a team's entry until you unlock it">lock on submit</span>}
+        {flagged > 0 && <span className="chip bg-amber-100 text-amber-800">⚠ {flagged} link(s) to check</span>}
         <a className="underline text-brand-700 ml-auto" href={`${import.meta.env.BASE_URL.replace(/\/$/, "")}/admin?tab=final-round`}>Rules, deadline &amp; portal settings →</a>
       </div>
+      {data.proxy_hint && <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">{data.proxy_hint}</div>}
       <div className="flex flex-wrap gap-2 items-center">
         <span className="text-sm text-muted">{sel.size} selected</span>
         <button className="btn-success" disabled={!sel.size} onClick={() => act("/api/final-round/links/activate", { ids, active: true }, (r) => `Activated ${r.updated} link(s).`)}>Activate links</button>
         <button className="btn-ghost" disabled={!sel.size} onClick={() => act("/api/final-round/links/activate", { ids, active: false }, (r) => `Deactivated ${r.updated} link(s).`)}>Deactivate</button>
+        <button className="btn-ghost" disabled={!sel.size} title="Let teams that submitted (and were locked) change their entry again"
+          onClick={() => act("/api/final-round/links/unlock", { ids }, (r) => `Unlocked ${r.updated} entr${r.updated === 1 ? "y" : "ies"} for changes.`)}>🔓 Unlock</button>
         <button className="btn-ghost" disabled={!sel.size} title="Queue a 'your submission link' email for each selected team (review in Email Outbox)"
           onClick={() => act("/api/final-round/invite", { ids }, (r) => `${r.queued} email(s) ${r.auto_send_job ? "being sent" : "queued in the Email Outbox"}${r.need_address ? `; ${r.need_address} need an address` : ""}.`)}>✉ Email submission links</button>
         {isAdmin(user) && <button className="btn-ghost" title="Send an email you wrote (Admin > Email templates > Custom emails) to selected or all final participants"
@@ -269,12 +278,16 @@ function Submissions({ onChange }: { onChange: () => void }) {
               <td className="p-3"><input type="checkbox" checked={sel.has(r.idea_id)} onChange={() => toggle(r.idea_id)} /></td>
               <td className="py-2 pr-3"><Link className="text-brand-700 font-medium" to={`/ideas/${r.idea_id}`}>{r.title}</Link><div className="text-xs text-muted">{r.project_id} · {r.submitter}{r.email ? ` · ${r.email}` : ""}</div></td>
               <td><StatusBadge status={r.status} /></td>
-              <td className="text-xs"><span className={`chip ${r.active ? "bg-emerald-100 text-emerald-800" : "bg-slate-100 text-slate-600"}`}>{r.active ? "active" : r.has_link ? "inactive" : "not created"}</span><div className="text-muted mt-0.5">{reason[r.reason] || r.reason}</div></td>
+              <td className="text-xs"><span className={`chip ${r.active ? "bg-emerald-100 text-emerald-800" : "bg-slate-100 text-slate-600"}`}>{r.active ? "active" : r.has_link ? "inactive" : "not created"}</span>
+                {r.locked && <span className="chip bg-slate-100 text-slate-700 ml-1" title="Submitted and locked">🔒</span>}
+                <div className="text-muted mt-0.5">{reason[r.reason] || r.reason}</div>
+                {r.alerts.length > 0 && <button className="text-amber-700 mt-0.5 text-left hover:underline" title={r.alerts.join("\n")} onClick={() => setActivityFor(r)}>⚠ {r.alerts[0]}{r.alerts.length > 1 ? ` +${r.alerts.length - 1}` : ""}</button>}</td>
               <td className="text-xs tabular-nums">{r.access_count}{r.last_access_at && <div className="text-muted">{fmtDate(r.last_access_at)}</div>}</td>
               {["source", "doc", "video"].map((k) => <td key={k} className="text-center">{r.artifacts[k] ? <span className="text-emerald-700">✓</span> : <span className="text-slate-300">—</span>}</td>)}
               <td className="text-xs">{r.submitted_at ? fmtDate(r.submitted_at) : <span className="text-muted">—</span>}</td>
               <td className="whitespace-nowrap pr-3 text-right">
                 <Link className="btn-ghost" to={`/final/preview/${r.idea_id}`} target="_blank" rel="noreferrer" title="See the team's page exactly as they will (read-only; doesn't count as a visit)">Preview</Link>
+                <button className="btn-ghost ml-1" disabled={!r.has_link} title="Who opened the link, from where, and what they did" onClick={() => setActivityFor(r)}>Activity</button>
                 <button className="btn-ghost ml-1" onClick={() => copy(r)}>{copied === r.idea_id ? "Copied ✓" : "Copy link"}</button>
                 <button className="btn-ghost ml-1" title="Create a new link. The old one stops working immediately."
                   onClick={() => act(`/api/final-round/links/${r.idea_id}/regenerate`, {}, () => `New link created for ${r.project_id}. The old link no longer works. Use Copy link or Email submission links to share it.`)}>↻</button>
@@ -284,6 +297,69 @@ function Submissions({ onChange }: { onChange: () => void }) {
           </tbody>
         </table>
       </div>
+      {activityFor && <ActivityDialog row={activityFor} onClose={() => setActivityFor(null)}
+        onAction={(m) => { setActivityFor(null); setErr(null); setMsg(m); load(); onChange(); }} />}
     </div>
+  );
+}
+
+interface Activity {
+  project_id: string; title: string; active: boolean; locked: boolean; submitted_at: string | null; alerts: string[];
+  addresses: { ip: string; count: number; last: string }[];
+  events: { at: string; ip: string; user_agent: string; action: string; detail: string }[];
+}
+const ACTION_LABEL: Record<string, string> = {
+  view: "Opened the page", upload: "Uploaded", remove: "Removed a file", details: "Saved details", submit: "Submitted",
+  code_sent: "Asked for an email code", code_ok: "Entered the right code", code_wrong: "Entered a wrong code", code_failed: "Code email failed",
+  rate_limited: "Slowed down: too many requests", unlocked: "Unlocked", regenerated: "Link replaced",
+};
+const WARN = new Set(["code_wrong", "rate_limited", "code_failed"]);
+
+/** Short browser description from a user agent, e.g. "Chrome · Windows". */
+function browserOf(ua: string) {
+  if (!ua) return "";
+  const b = /Edg\//.test(ua) ? "Edge" : /Chrome\//.test(ua) ? "Chrome" : /Firefox\//.test(ua) ? "Firefox" : /Safari\//.test(ua) ? "Safari"
+    : /curl|python|wget|httpx|axios|go-http|java/i.test(ua) ? `Script (${ua.split(/[ /]/)[0]})` : ua.slice(0, 30);
+  const os = /Windows/.test(ua) ? "Windows" : /Mac OS/.test(ua) ? "macOS" : /Android/.test(ua) ? "Android" : /iPhone|iPad/.test(ua) ? "iOS" : /Linux/.test(ua) ? "Linux" : "";
+  return os ? `${b} · ${os}` : b;
+}
+
+function ActivityDialog({ row, onClose, onAction }: { row: LinkRow; onClose: () => void; onAction: (msg: string) => void }) {
+  const [a, setA] = useState<Activity | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => { api.get<Activity>(`/api/final-round/links/${row.idea_id}/activity`).then(setA).catch((e) => setErr(e.message)); }, [row.idea_id]);
+  async function act(path: string, body: object, msg: string) {
+    try { await api.post(path, body); onAction(msg); } catch (e) { setErr((e as Error).message); }
+  }
+  return (
+    <Modal open wide title={`Link activity: ${row.project_id} · ${row.title}`} onClose={onClose}>
+      {!a ? <ErrorNote error={err} /> : <div className="space-y-3">
+        {a.alerts.length > 0 && <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">⚠ In the last 24 hours: {a.alerts.join("; ")}.
+          If this isn't the team, replace the link (the old one stops working at once) and send the new one.</div>}
+        <div className="flex flex-wrap gap-2 items-center text-sm">
+          <span className={`chip ${a.active ? "bg-emerald-100 text-emerald-800" : "bg-slate-100 text-slate-600"}`}>{a.active ? "active" : "inactive"}</span>
+          {a.locked && <span className="chip bg-slate-100 text-slate-700">🔒 submitted · locked</span>}
+          <span className="ml-auto" />
+          {a.locked && <button className="btn-ghost" onClick={() => act("/api/final-round/links/unlock", { ids: [row.idea_id] }, `Unlocked ${row.project_id} for changes.`)}>🔓 Unlock</button>}
+          <button className="btn-ghost" onClick={() => act("/api/final-round/links/activate", { ids: [row.idea_id], active: !a.active }, `${a.active ? "Deactivated" : "Activated"} the link for ${row.project_id}.`)}>{a.active ? "Deactivate" : "Activate"}</button>
+          <button className="btn-ghost" title="Create a new link. The old one, and every browser confirmed with an email code, stop working at once."
+            onClick={() => act(`/api/final-round/links/${row.idea_id}/regenerate`, {}, `New link created for ${row.project_id}. The old link no longer works. Use Copy link or Email submission links to share it.`)}>↻ Replace link</button>
+        </div>
+        {a.addresses.length > 0 && <div className="text-xs"><span className="text-muted">Addresses: </span>
+          {a.addresses.map((x) => <span key={x.ip} className="chip bg-slate-100 text-slate-700 mr-1 font-mono" title={`last ${fmtDate(x.last)}`}>{x.ip} ×{x.count}</span>)}</div>}
+        <div className="border border-line rounded-lg max-h-[50vh] overflow-auto">
+          <table className="w-full text-xs"><thead className="sticky top-0 bg-white"><tr className="text-left text-muted border-b border-line"><th className="p-2">When</th><th>What</th><th>Address</th><th>Browser</th></tr></thead>
+            <tbody>{a.events.map((e, i) => (
+              <tr key={i} className={`border-b border-line align-top ${WARN.has(e.action) ? "bg-amber-50" : ""}`}>
+                <td className="p-2 whitespace-nowrap">{fmtDate(e.at)}</td>
+                <td className="py-2 pr-2">{ACTION_LABEL[e.action] || e.action}{e.detail && <span className="text-muted">: {e.detail}</span>}</td>
+                <td className="font-mono pr-2">{e.ip}</td><td className="pr-2" title={e.user_agent}>{browserOf(e.user_agent)}</td>
+              </tr>))}
+              {!a.events.length && <tr><td colSpan={4} className="p-4 text-center text-muted">Nothing yet: the team hasn't opened the link.</td></tr>}</tbody></table>
+        </div>
+        <p className="text-xs text-muted">Page visits are recorded once per address and browser every 10 minutes. The newest 300 entries are shown.</p>
+        <ErrorNote error={err} />
+      </div>}
+    </Modal>
   );
 }

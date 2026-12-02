@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useParams } from "react-router-dom";
 import { api } from "../api";
 import { Markdown } from "../components/ui";
@@ -11,6 +11,8 @@ interface View {
   required: Record<string, boolean>; max_mb: Record<string, number>;
   artifacts_spec: Record<string, { label: string; ext: string[]; hint: string }>;
   artifacts: Record<string, Art | null>; repo_url: string; video_url: string; notes: string; submitted_at: string | null;
+  locked: boolean; lock_after_submit: boolean; confirm_email: boolean;
+  code_required: boolean; verified: boolean; email_hint: string; code_minutes: number; confirmation_to?: string;
   preview?: { link_exists: boolean; link_active: boolean; visits: number };
 }
 
@@ -19,6 +21,7 @@ const REASONS: Record<string, string> = {
   link_inactive: "Your team's submission link hasn't been activated yet. You can read the guidelines now; uploads will be enabled when the panel activates your link.",
   deadline_passed: "The submission deadline has passed. Uploads are closed.",
   closed_decided: "Submissions are closed for this idea.",
+  submitted_locked: "Your entry has been submitted and is locked, so nothing can be changed by mistake. If you need to change something, contact the organisers.",
 };
 const ORDER = ["source", "doc", "video"];
 
@@ -28,25 +31,40 @@ function fmtWhen(iso: string) {
   try { return new Date(s).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }); } catch { return iso; }
 }
 
-async function call<T>(method: string, url: string, body?: unknown): Promise<T> {
-  const res = await fetch(url, { method, headers: body ? { "Content-Type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined });
+class HttpError extends Error { constructor(msg: string, public status: number) { super(msg); } }
+const SESSION_HEADER = "X-Submit-Session";
+
+/** The pass a browser gets after entering the emailed code (kept per link; storage may be unavailable). */
+function sessionStore(token: string) {
+  const key = `hrs_submit:${token.slice(0, 16)}`;
+  return {
+    get: () => { try { return localStorage.getItem(key) || ""; } catch { return ""; } },
+    set: (v: string) => { try { if (v) localStorage.setItem(key, v); else localStorage.removeItem(key); } catch { /* private window */ } },
+  };
+}
+
+async function call<T>(method: string, url: string, body?: unknown, session = ""): Promise<T> {
+  const headers: Record<string, string> = body ? { "Content-Type": "application/json" } : {};
+  if (session) headers[SESSION_HEADER] = session;
+  const res = await fetch(url, { method, headers, body: body ? JSON.stringify(body) : undefined });
   const j = await res.json().catch(() => ({}));
-  if (!res.ok) throw new Error(typeof j.detail === "string" ? j.detail : `Request failed (${res.status})`);
+  if (!res.ok) throw new HttpError(typeof j.detail === "string" ? j.detail : `Request failed (${res.status})`, res.status);
   return j as T;
 }
 
-function uploadWithProgress(url: string, file: File, onProgress: (p: number) => void): Promise<View> {
+function uploadWithProgress(url: string, file: File, onProgress: (p: number) => void, session: string): Promise<View> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     const fd = new FormData();
     fd.append("file", file);
     xhr.open("POST", url);
+    if (session) xhr.setRequestHeader(SESSION_HEADER, session);
     xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress(Math.round((e.loaded / e.total) * 100)); };
     xhr.onload = () => {
       let j: { detail?: string } = {};
       try { j = JSON.parse(xhr.responseText); } catch { /* not json */ }
       if (xhr.status >= 200 && xhr.status < 300) resolve(j as unknown as View);
-      else reject(new Error(typeof j.detail === "string" ? j.detail : xhr.status === 413 ? "File is too large" : `Upload failed (${xhr.status})`));
+      else reject(new HttpError(typeof j.detail === "string" ? j.detail : xhr.status === 413 ? "File is too large" : `Upload failed (${xhr.status})`, xhr.status));
     };
     xhr.onerror = () => reject(new Error("Network error during upload. Check your connection and try again."));
     xhr.send(fd);
@@ -63,35 +81,47 @@ export default function PublicSubmit({ preview = false }: { preview?: boolean })
   const [msg, setMsg] = useState("");
   const [details, setDetails] = useState({ repo_url: "", video_url: "", notes: "" });
   const [busy, setBusy] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const store = useMemo(() => sessionStore(token), [token]);
+  const [session, setSessionState] = useState(store.get);
+  const setSession = (v: string) => { store.set(v); setSessionState(v); };
 
   const load = useCallback(async () => {
     try {
-      const r = preview ? await api.get<View>(`/api/final-round/preview/${id}`) : await call<View>("GET", base);
+      const r = preview ? await api.get<View>(`/api/final-round/preview/${id}`) : await call<View>("GET", base, undefined, store.get());
       setV(r); setDetails({ repo_url: r.repo_url, video_url: r.video_url, notes: r.notes });
     } catch (e) { setNotFound((e as Error).message); }
-  }, [base, preview, id]);
+  }, [base, preview, id, store]);
   useEffect(() => { load(); document.title = preview ? "Preview: final submission" : "Final submission"; }, [load, preview]);
 
   if (notFound) return <Shell><div className="card p-8 text-center"><h1 className="text-lg font-semibold">Link not valid</h1><p className="text-sm text-muted mt-2">{notFound}</p></div></Shell>;
   if (!v) return <Shell><p className="text-muted p-6">Loading…</p></Shell>;
 
-  const locked = preview || !v.can_upload;
+  const needCode = !preview && v.can_upload && v.code_required && !v.verified;
+  const locked = preview || !v.can_upload || needCode;
   const required = ORDER.filter((k) => v.required[k]);
   const done = required.filter((k) => v.artifacts[k] || (k === "source" && v.repo_url) || (k === "video" && v.video_url));
   const ready = done.length === required.length;
 
+  /** A 401 means the emailed-code pass is missing or no longer valid: forget it and ask for a code again. */
+  function fail(e: unknown) {
+    if (e instanceof HttpError && e.status === 401) { setSession(""); load(); }
+    setErr((e as Error).message);
+  }
   async function saveDetails() {
     setErr(null); setMsg("");
-    try { setV(await call<View>("POST", `${base}/details`, details)); setMsg("Saved."); } catch (e) { setErr((e as Error).message); }
+    try { setV(await call<View>("POST", `${base}/details`, details, session)); setMsg("Saved."); } catch (e) { fail(e); }
   }
   async function submit() {
-    setBusy(true); setErr(null); setMsg("");
+    setBusy(true); setErr(null); setMsg(""); setConfirming(false);
     try {
-      await call<View>("POST", `${base}/details`, details);
-      const r = await call<View>("POST", `${base}/submit`);
-      setV(r); setMsg("Your final submission has been received. You can still replace files until the deadline.");
+      await call<View>("POST", `${base}/details`, details, session);
+      const r = await call<View>("POST", `${base}/submit`, undefined, session);
+      setV(r);
+      setMsg((r.locked ? "Your final submission has been received and is now locked." : "Your final submission has been received. You can still replace files until the deadline.")
+        + (r.confirmation_to ? ` A confirmation email is on its way to ${r.confirmation_to}.` : ""));
       window.scrollTo({ top: 0, behavior: "smooth" });
-    } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
+    } catch (e) { fail(e); } finally { setBusy(false); }
   }
 
   return (
@@ -100,7 +130,7 @@ export default function PublicSubmit({ preview = false }: { preview?: boolean })
       <div className="card p-6">
         <div className="text-xs text-muted font-mono">{v.idea.project_id}{v.idea.team ? ` · ${v.idea.team}` : ""}</div>
         <h1 className="text-xl font-semibold mt-1">{v.title}</h1>
-        <p className="text-sm text-slate-600 mt-1">Hi {v.idea.submitter_first_name || "there"}! This page is for <b>{v.idea.title}</b>. No login is needed. Keep this link private: anyone with it can upload for your team.</p>
+        <p className="text-sm text-slate-600 mt-1">Hi {v.idea.submitter_first_name || "there"}! This page is for <b>{v.idea.title}</b>. No login is needed.{v.code_required ? " To make changes you'll enter a code we email to your team." : ""} Keep this link private.</p>
         <div className="flex flex-wrap gap-3 mt-4 text-sm">
           {v.deadline && <span className={`chip px-3 py-1 ${v.deadline_passed ? "bg-rose-100 text-rose-800" : "bg-brand-50 text-brand-700"}`}>Deadline: {fmtWhen(v.deadline)}{v.deadline_passed && v.allow_late ? " (late submissions accepted)" : ""}</span>}
           {v.submitted_at ? <span className="chip px-3 py-1 bg-emerald-100 text-emerald-800">✓ Submitted {fmtWhen(v.submitted_at)}</span>
@@ -110,6 +140,8 @@ export default function PublicSubmit({ preview = false }: { preview?: boolean })
         {msg && <div className="mt-4 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800">{msg}</div>}
       </div>
 
+      {needCode && <CodeCard v={v} base={base} onVerified={(s) => { setSession(s); setErr(null); setMsg("Thanks, you can now upload and submit from this browser."); load(); }} />}
+
       <div className="card p-6">
         <Markdown>{v.guidelines_md}</Markdown>
         {v.links.length > 0 && <div className="mt-4"><div className="label">Useful links</div>
@@ -118,7 +150,7 @@ export default function PublicSubmit({ preview = false }: { preview?: boolean })
       </div>
 
       <div className="grid md:grid-cols-3 gap-4">
-        {ORDER.map((k) => <UploadCard key={k} kind={k} v={v} base={base} disabled={locked} onDone={(r) => { setV(r); setErr(null); }} onError={setErr} />)}
+        {ORDER.map((k) => <UploadCard key={k} kind={k} v={v} base={base} session={session} disabled={locked} onDone={(r) => { setV(r); setErr(null); }} onError={fail} />)}
       </div>
 
       <div className="card p-6 space-y-3">
@@ -134,8 +166,13 @@ export default function PublicSubmit({ preview = false }: { preview?: boolean })
       {err && <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800">{err}</div>}
       <div className="card p-6 flex flex-wrap items-center justify-between gap-3">
         <div className="text-sm">{ready ? "All required items are ready." : `Still needed: ${required.filter((k) => !done.includes(k)).map((k) => v.artifacts_spec[k].label).join(", ")}`}
-          {v.submitted_at && <div className="text-xs text-muted">Already submitted. Submitting again records your latest files.</div>}</div>
-        <button className="btn-primary !px-5 !py-2" disabled={locked || !ready || busy} onClick={submit}>{busy ? "Submitting…" : v.submitted_at ? "Re-submit" : "Submit final entry"}</button>
+          {v.submitted_at && !v.locked && <div className="text-xs text-muted">Already submitted. Submitting again records your latest files.</div>}
+          {v.lock_after_submit && !v.locked && <div className="text-xs text-amber-800">Submitting locks your entry: after that, files can only be changed by the organisers.</div>}</div>
+        {confirming ? <div className="flex items-center gap-2"><span className="text-sm">Submit and lock your entry?</span>
+            <button className="btn-ghost" onClick={() => setConfirming(false)}>Cancel</button>
+            <button className="btn-primary" disabled={busy} onClick={submit}>{busy ? "Submitting…" : "Yes, submit"}</button></div>
+          : <button className="btn-primary !px-5 !py-2" disabled={locked || !ready || busy} onClick={() => (v.lock_after_submit ? setConfirming(true) : submit())}>
+            {busy ? "Submitting…" : v.submitted_at ? "Re-submit" : "Submit final entry"}</button>}
       </div>
     </Shell>
   );
@@ -154,20 +191,20 @@ function PreviewBanner({ v }: { v: View }) {
   );
 }
 
-function UploadCard({ kind, v, base, disabled, onDone, onError }: { kind: string; v: View; base: string; disabled: boolean; onDone: (v: View) => void; onError: (e: string) => void }) {
+function UploadCard({ kind, v, base, session, disabled, onDone, onError }: { kind: string; v: View; base: string; session: string; disabled: boolean; onDone: (v: View) => void; onError: (e: unknown) => void }) {
   const spec = v.artifacts_spec[kind];
   const cur = v.artifacts[kind];
   const [pct, setPct] = useState<number | null>(null);
   const [drag, setDrag] = useState(false);
   async function send(file: File) {
     const ext = file.name.toLowerCase().endsWith(".tar.gz") ? ".tar.gz" : "." + (file.name.split(".").pop() || "").toLowerCase();
-    if (!spec.ext.includes(ext)) { onError(`${spec.label}: allowed types are ${spec.ext.join(", ")}`); return; }
-    if (file.size > v.max_mb[kind] * 1024 * 1024) { onError(`${spec.label} is ${(file.size / 1e6).toFixed(1)} MB; the limit is ${v.max_mb[kind]} MB`); return; }
+    if (!spec.ext.includes(ext)) { onError(new Error(`${spec.label}: allowed types are ${spec.ext.join(", ")}`)); return; }
+    if (file.size > v.max_mb[kind] * 1024 * 1024) { onError(new Error(`${spec.label} is ${(file.size / 1e6).toFixed(1)} MB; the limit is ${v.max_mb[kind]} MB`)); return; }
     setPct(0);
-    try { onDone(await uploadWithProgress(`${base}/upload/${kind}`, file, setPct)); } catch (e) { onError((e as Error).message); } finally { setPct(null); }
+    try { onDone(await uploadWithProgress(`${base}/upload/${kind}`, file, setPct, session)); } catch (e) { onError(e); } finally { setPct(null); }
   }
   async function remove() {
-    try { onDone(await call<View>("DELETE", `${base}/files/${kind}`)); } catch (e) { onError((e as Error).message); }
+    try { onDone(await call<View>("DELETE", `${base}/files/${kind}`, undefined, session)); } catch (e) { onError(e); }
   }
   return (
     <div className={`card p-4 flex flex-col ${drag ? "ring-2 ring-brand-500" : ""}`}
@@ -191,6 +228,42 @@ function UploadCard({ kind, v, base, disabled, onDone, onError }: { kind: string
         </label>
         {cur && !disabled && <button className="btn-ghost" title="Remove" onClick={remove}>🗑</button>}
       </div>
+    </div>
+  );
+}
+
+/** Ask for the 6-digit code emailed to the team's address before any change. */
+function CodeCard({ v, base, onVerified }: { v: View; base: string; onVerified: (session: string) => void }) {
+  const [sentTo, setSentTo] = useState("");
+  const [code, setCode] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  async function send() {
+    setBusy(true); setErr(null);
+    try { const r = await call<{ sent_to: string }>("POST", `${base}/code`); setSentTo(r.sent_to); setCode(""); }
+    catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
+  }
+  async function verify() {
+    setBusy(true); setErr(null);
+    try { const r = await call<{ session: string }>("POST", `${base}/code/verify`, { code }); onVerified(r.session); }
+    catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
+  }
+  return (
+    <div className="card p-6 space-y-3 border-brand-300">
+      <div className="font-semibold">Confirm it's your team</div>
+      <p className="text-sm text-slate-600">To upload, change or submit, enter the 6-digit code we email to <b>{v.email_hint || "your team's address"}</b>.
+        A code works for {v.code_minutes} minutes; after that this browser stays confirmed for the day.</p>
+      {!sentTo ? <button className="btn-primary" disabled={busy} onClick={send}>{busy ? "Sending…" : "Email me a code"}</button> : (
+        <div className="space-y-2">
+          <div className="text-sm text-emerald-700">Code sent to {sentTo}. Check your inbox (and spam folder).</div>
+          <form className="flex flex-wrap items-center gap-2" onSubmit={(e) => { e.preventDefault(); verify(); }}>
+            <input className="input !w-40 font-mono text-lg tracking-[0.3em] text-center" inputMode="numeric" autoComplete="one-time-code" maxLength={6}
+              placeholder="000000" value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))} autoFocus />
+            <button className="btn-primary" disabled={busy || code.length !== 6}>{busy ? "Checking…" : "Confirm"}</button>
+            <button type="button" className="text-sm text-brand-700 underline" disabled={busy} onClick={send}>Send a new code</button>
+          </form>
+        </div>)}
+      {err && <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800">{err}</div>}
     </div>
   );
 }

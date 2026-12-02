@@ -137,7 +137,7 @@ interface EmailCfg {
   password_set: boolean; from_email: string; from_name: string; reply_to: string; cc: string; cc_team_members: boolean;
   address_pattern: string; include_reason: boolean; hackathon_name: string; final_deadline: string; app_url: string; timeout: number;
 }
-const EVENT_LABEL: Record<string, string> = { FINAL_INVITE: "Submission link", SHORTLISTED: "Shortlisted", REJECTED: "Rejected", ON_HOLD: "On hold", WINNER: "Winner", FINALIST: "Finalist", NOT_SELECTED: "Not selected (final)" };
+const EVENT_LABEL: Record<string, string> = { FINAL_INVITE: "Submission link", SUBMISSION_RECEIVED: "Submission received", SHORTLISTED: "Shortlisted", REJECTED: "Rejected", ON_HOLD: "On hold", WINNER: "Winner", FINALIST: "Finalist", NOT_SELECTED: "Not selected (final)" };
 
 function EmailSettings() {
   const [cfg, setCfg] = useState<EmailCfg | null>(null);
@@ -174,7 +174,7 @@ function EmailSettings() {
         <label className="flex gap-2 items-start text-sm"><input type="checkbox" className="mt-1" checked={cfg.auto_send} onChange={(e) => set("auto_send", e.target.checked)} />
           <span><b>Send immediately (skip review)</b><br /><span className="text-xs text-muted">Each decision is emailed as soon as it is recorded. Leave this off if the panel may still change decisions.</span></span></label>
         <div><label className="label">Send for these decisions</label>
-          <div className="flex flex-wrap gap-3 text-sm">{events.filter((e) => e !== "FINAL_INVITE").map((e) => (
+          <div className="flex flex-wrap gap-3 text-sm">{events.filter((e) => e !== "FINAL_INVITE" && e !== "SUBMISSION_RECEIVED").map((e) => (
             <label key={e} className="flex items-center gap-1.5"><input type="checkbox" checked={cfg.events.includes(e)} onChange={(x) => set("events", x.target.checked ? [...cfg.events, e] : cfg.events.filter((y) => y !== e))} />{EVENT_LABEL[e] || e}</label>))}</div></div>
         <label className="flex gap-2 items-start text-sm"><input type="checkbox" className="mt-1" checked={cfg.include_reason} onChange={(e) => set("include_reason", e.target.checked)} />
           <span><b>Include the panel's decision reason as feedback</b><br /><span className="text-xs text-muted">Fills {"{{feedback}}"} in templates. Off by default because reasons are often written for the panel only.</span></span></label>

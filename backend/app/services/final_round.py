@@ -2,17 +2,19 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import re
 import secrets
 import shutil
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi import HTTPException, UploadFile
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..models import AppSetting, Attachment, AuditEvent, Idea, SubmissionLink, now
+from ..config import get_settings
+from ..models import AppSetting, Attachment, AuditEvent, Idea, SubmissionActivity, SubmissionLink, now
 from ..state import transition
 from .attachments import idea_dir, safe_name
 
@@ -40,13 +42,20 @@ Business value · Reuse · Efficiency gain · Code quality · Modularity · Perf
 ## Rules
 - Only work done for this hackathon is evaluated; reuse of existing assets must be stated.
 - Do not include secrets, credentials or customer data in any artifact.
-- You can replace files any time until the deadline.""",
+- You can replace files until you press **Submit**. After that your entry is locked; contact the organisers if you need to change it.""",
     "links": [],                   # [{"label": "...", "url": "..."}]
     "contact_email": "",
     "portal_base_url": "",         # public URL of this app, used to build links in emails
     "required": {"source": True, "doc": True, "video": True},
     "max_mb": {"source": 200, "doc": 50, "video": 100},
+    "lock_after_submit": True,     # submitting locks the entry until an admin unlocks it
+    "confirm_email": True,         # email the team a list of what they submitted, straight away
+    "require_email_code": False,   # changes need a 6-digit code emailed to the idea's address
 }
+CODE_MINUTES = 10       # an emailed code is valid this long
+CODE_TRIES = 5          # wrong guesses allowed per code
+SESSION_HOURS = 12      # a browser that entered a code can make changes this long
+CONFIRM_EVERY = 600     # at most one confirmation email per link per 10 minutes
 MIN_FREE_BYTES = 1_000_000_000  # refuse uploads if the disk would drop below ~1 GB free
 
 
@@ -92,8 +101,11 @@ def save_config(db: Session, data: dict, actor: str) -> dict:
         row.value = cfg
     else:
         db.add(AppSetting(key="final_round", value=cfg))
+    for k in ("lock_after_submit", "confirm_email", "require_email_code"):
+        cfg[k] = bool(cfg[k])
     db.add(AuditEvent(actor_name=actor, action="final_round.config",
-                      details={k: cfg[k] for k in ("portal_open", "deadline", "allow_late", "required", "max_mb")}))
+                      details={k: cfg[k] for k in ("portal_open", "deadline", "allow_late", "required", "max_mb",
+                                                   "lock_after_submit", "confirm_email", "require_email_code")}))
     db.commit()
     return cfg
 
@@ -150,8 +162,10 @@ def regenerate(db: Session, idea: Idea, actor: str) -> str:
     from .notify import encrypt
     link, _ = ensure_link(db, idea)
     token = secrets.token_urlsafe(32)
-    link.token_hash, link.token_enc = _hash(token), encrypt(token)
+    link.token_hash, link.token_enc = _hash(token), encrypt(token)  # also ends every verified browser session
+    link.code_hash, link.code_expires_at, link.code_attempts = "", None, 0
     db.add(AuditEvent(actor_name=actor, action="final_round.link.regenerate", target=idea.project_id))
+    log(db, link, "regenerated", detail=f"new link created by {actor}")
     db.flush()
     return token
 
@@ -192,6 +206,8 @@ def access_state(cfg: dict, link: SubmissionLink, idea: Idea) -> tuple[bool, str
         return False, "portal_closed"
     if not link.active:
         return False, "link_inactive"
+    if link.locked:
+        return False, "submitted_locked"
     if deadline_passed(cfg) and not cfg.get("allow_late"):
         return False, "deadline_passed"
     return True, "open"
@@ -314,4 +330,154 @@ def submit(db: Session, idea: Idea, link: SubmissionLink, cfg: dict) -> None:
             transition(db, idea, "AWAITING_FINAL", None, "Submitted via portal", actor_name=team)
         transition(db, idea, "FINAL_SUBMITTED", None, "Final artifacts submitted via portal", actor_name=team)
     db.add(AuditEvent(actor_name=f"submitter:{idea.project_id}", action="final_round.submit", target=idea.project_id))
+    if cfg.get("lock_after_submit"):
+        link.locked = True
+
+
+def unlock(db: Session, idea: Idea, link: SubmissionLink, actor: str) -> bool:
+    if not link.locked:
+        return False
+    link.locked = False
+    db.add(AuditEvent(actor_name=actor, action="final_round.link.unlock", target=idea.project_id))
+    log(db, link, "unlocked", detail=f"unlocked for changes by {actor}")
+    return True
+
+
+# ---------------- activity log ----------------
+def log(db: Session, link: SubmissionLink, action: str, ip: str = "", ua: str = "", detail: str = "") -> None:
+    db.add(SubmissionActivity(link_id=link.id, idea_id=link.idea_id, ip=ip[:64], user_agent=ua[:300],
+                              action=action[:40], detail=detail[:500]))
+
+
+def log_view(db: Session, link: SubmissionLink, ip: str, ua: str) -> None:
+    """Page visits are logged once per address and browser per 10 minutes, so reloads don't flood the log."""
+    since = now() - timedelta(minutes=10)
+    seen = db.scalar(select(SubmissionActivity.id).where(
+        SubmissionActivity.link_id == link.id, SubmissionActivity.action == "view", SubmissionActivity.ip == ip,
+        SubmissionActivity.user_agent == ua[:300], SubmissionActivity.at >= since).limit(1))
+    if not seen:
+        log(db, link, "view", ip, ua)
+
+
+ALERT_IPS = 4  # addresses within 24 h that make a link worth a look
+
+
+def alerts(db: Session, link_ids: list[int]) -> dict[int, list[str]]:
+    """Signs of misuse in the last 24 hours, per link."""
+    from sqlalchemy import func
+    since = now() - timedelta(hours=24)
+    out: dict[int, list[str]] = {}
+    rows = db.execute(select(SubmissionActivity.link_id, func.count(func.distinct(SubmissionActivity.ip)))
+                      .where(SubmissionActivity.link_id.in_(link_ids), SubmissionActivity.at >= since,
+                             SubmissionActivity.ip != "")
+                      .group_by(SubmissionActivity.link_id)).all()
+    for lid, n in rows:
+        if n >= ALERT_IPS:
+            out.setdefault(lid, []).append(f"used from {n} addresses in 24 h")
+    rows = db.execute(select(SubmissionActivity.link_id, SubmissionActivity.action, func.count())
+                      .where(SubmissionActivity.link_id.in_(link_ids), SubmissionActivity.at >= since,
+                             SubmissionActivity.action.in_(("rate_limited", "code_wrong")))
+                      .group_by(SubmissionActivity.link_id, SubmissionActivity.action)).all()
+    for lid, action, n in rows:
+        out.setdefault(lid, []).append(f"slowed down {n}× for too many requests" if action == "rate_limited"
+                                       else f"{n} wrong email code(s)")
+    return out
+
+
+# ---------------- email code + verified session ----------------
+def _mac(*parts) -> str:
+    key = ("submit:" + get_settings().secret_key).encode()
+    return hmac.new(key, "|".join(str(p) for p in parts).encode(), hashlib.sha256).hexdigest()
+
+
+def mask_email(addr: str) -> str:
+    user, _, domain = addr.partition("@")
+    return (user[:2] + "•" * max(1, min(6, len(user) - 2)) + "@" + domain) if domain else ""
+
+
+def new_code(link: SubmissionLink) -> str:
+    code = f"{secrets.randbelow(10**6):06d}"
+    link.code_hash = _mac(link.id, link.token_hash, code)
+    link.code_expires_at = now() + timedelta(minutes=CODE_MINUTES)
+    link.code_attempts = 0
+    return code
+
+
+def _aware(d: datetime | None) -> datetime | None:
+    return d.replace(tzinfo=timezone.utc) if d and d.tzinfo is None else d
+
+
+def check_code(link: SubmissionLink, code: str) -> str:
+    """'ok', 'wrong', 'expired' (no code or out of time) or 'spent' (too many wrong guesses)."""
+    exp = _aware(link.code_expires_at)
+    if not link.code_hash or not exp or exp < now():
+        return "expired"
+    if link.code_attempts >= CODE_TRIES:
+        return "spent"
+    link.code_attempts += 1
+    if hmac.compare_digest(link.code_hash, _mac(link.id, link.token_hash, (code or "").strip())):
+        link.code_hash, link.code_expires_at, link.code_attempts = "", None, 0
+        return "ok"
+    if link.code_attempts >= CODE_TRIES:
+        link.code_hash, link.code_expires_at = "", None
+        return "spent"
+    return "wrong"
+
+
+def new_session(link: SubmissionLink) -> str:
+    """A signed pass for one browser. Regenerating the link (new token) ends it."""
+    exp = int((now() + timedelta(hours=SESSION_HOURS)).timestamp())
+    return f"{link.id}.{exp}.{_mac('session', link.id, exp, link.token_hash)}"
+
+
+def session_ok(link: SubmissionLink, value: str | None) -> bool:
+    try:
+        lid, exp, sig = (value or "").split(".")
+        if int(lid) != link.id or int(exp) < now().timestamp():
+            return False
+    except ValueError:
+        return False
+    return hmac.compare_digest(sig, _mac("session", link.id, int(exp), link.token_hash))
+
+
+# ---------------- confirmation email ----------------
+def _fmt_size(n: int | None) -> str:
+    n = n or 0
+    return f"{n / 1e6:.1f} MB" if n >= 1e6 else f"{max(1, round(n / 1e3))} KB"
+
+
+def _md_cell(v: str) -> str:
+    return re.sub(r"([|\\`*_\[\]<>])", r"\\\1", v.replace("\n", " "))
+
+
+def submission_summary(db: Session, idea: Idea, cfg: dict) -> str:
+    """Markdown table of what the team has submitted, for the confirmation email."""
+    arts = artifacts_of(db, idea)
+    rows = []
+    for k, spec in ARTIFACTS.items():
+        a = arts.get(k)
+        if a:
+            rows.append((spec["label"], f"{a['filename']} ({_fmt_size(a['size_bytes'])})"))
+        elif k == "video" and idea.video_url:
+            rows.append((spec["label"], idea.video_url))
+        elif cfg["required"].get(k):
+            rows.append((spec["label"], "not uploaded"))
+    if idea.repo_url:
+        rows.append(("Repository link", idea.repo_url))
+    table = "| Item | Received |\n|---|---|\n" + "\n".join(f"| {_md_cell(a)} | {_md_cell(b)} |" for a, b in rows)
+    when = idea.final_submitted_at or now()
+    when = _aware(when)
+    d = parse_deadline(cfg.get("deadline", "")) if cfg.get("deadline") else None
+    if d:
+        when = when.astimezone(d.tzinfo)
+    off = when.strftime("%z")
+    stamp = when.strftime("%d %b %Y, %H:%M") + (f" (UTC{off[:3]}:{off[3:]})" if off else " UTC")
+    return f"{table}\n\nReceived on {stamp}."
+
+
+def after_submit_note(cfg: dict, link: SubmissionLink | None) -> str:
+    who = f" at {cfg['contact_email']}" if cfg.get("contact_email") else ""
+    if link is not None and link.locked or link is None and cfg.get("lock_after_submit"):
+        return f"Your entry is now locked, so nothing can be changed by mistake. If you need to change something, contact the organisers{who}."
+    return "You can still replace files and submit again until the deadline, using the same link."
 

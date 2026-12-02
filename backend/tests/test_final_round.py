@@ -70,6 +70,8 @@ def test_final_round_portal(client, admin_headers):
     assert client.post(f"{P}/upload/bogus", files={"file": ("a.zip", _zip())}).status_code == 400
 
     # ---- uploads, replace, submit ----
+    from app.services import guard
+    guard.limiter.reset()  # the checks above used up this minute's uploads for the link
     assert client.post(f"{P}/upload/doc", files={"file": ("deck.md", b"# Old deck")}).status_code == 200
     v = client.post(f"{P}/upload/doc", files={"file": ("deck.md", b"# Final deck\n\nArchitecture and results.")}).json()
     r = client.post(f"{P}/submit")
@@ -82,6 +84,16 @@ def test_final_round_portal(client, admin_headers):
     assert client.post(f"{P}/details", json={"repo_url": "file:///etc/passwd"}).status_code == 400
     v = client.post(f"{P}/submit").json()
     assert v["submitted_at"] and v["idea"]["status"] == "FINAL_SUBMITTED"
+    # submitting locks the entry (default) and emails a confirmation listing what was received
+    assert v["locked"] and v["reason"] == "submitted_locked" and not v["can_upload"]
+    assert client.post(f"{P}/upload/doc", files={"file": ("x.md", b"# x")}).status_code == 403
+    assert client.post(f"{P}/details", json={"notes": "changed"}).status_code == 403
+    conf = next(n for n in client.get(f"/api/notifications?idea_id={idea['id']}", headers=H).json() if n["event"] == "SUBMISSION_RECEIVED")
+    assert "| Presentation / document | deck.md (" in conf["body"] and "ticket-triage.zip" in conf["body"]
+    assert "Repository link | https://github.com/x/y" in conf["body"] and "is now locked" in conf["body"]
+    assert conf["subject"].startswith("Received: your final submission")
+    assert client.post("/api/final-round/links/unlock", json={"ids": [idea["id"]]}, headers=H).json()["updated"] == 1
+    assert client.get(P).json()["can_upload"]
     d = client.get(f"/api/ideas/{idea['id']}", headers=H).json()
     portal_docs = [a for a in d["attachments"] if a["phase"] == 2 and a["source"].startswith("portal:doc")]
     assert len(portal_docs) == 1 and portal_docs[0]["filename"] == "deck.md"  # replaced, not duplicated

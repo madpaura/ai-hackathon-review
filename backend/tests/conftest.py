@@ -38,3 +38,11 @@ def admin_headers(client):
     # keep the suite fast: Docling (if installed) is covered by an opt-in test
     client.put("/api/settings", json={"extractor_chain": ["builtin"]}, headers=h)
     return h
+
+
+@pytest.fixture(autouse=True)
+def _fresh_rate_limits():
+    """Rate-limit counters are in memory and shared by the whole run: start each test clean."""
+    from app.services import guard
+    guard.limiter.reset()
+    yield

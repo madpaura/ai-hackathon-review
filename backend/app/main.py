@@ -63,7 +63,31 @@ async def lifespan(_: FastAPI):
     yield
 
 
+class PrivatePageHeaders:
+    """Submission links carry a secret in the URL: keep it out of Referer headers, caches and search engines,
+    and don't let other sites frame the page."""
+    HEADERS = [(b"referrer-policy", b"no-referrer"), (b"cache-control", b"no-store"),
+               (b"x-robots-tag", b"noindex, nofollow"), (b"x-frame-options", b"DENY"),
+               (b"x-content-type-options", b"nosniff")]
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        path = scope.get("path", "") if scope["type"] == "http" else ""
+        if "/submit/" not in path and "/api/public/" not in path:
+            return await self.app(scope, receive, send)
+
+        async def send_with_headers(message):
+            if message["type"] == "http.response.start":
+                drop = {k for k, _ in self.HEADERS}
+                message["headers"] = [(k, v) for k, v in message.get("headers", []) if k.lower() not in drop] + self.HEADERS
+            await send(message)
+        await self.app(scope, receive, send_with_headers)
+
+
 app = FastAPI(title="AI Hackathon Review System", version="1.0", lifespan=lifespan)
+app.add_middleware(PrivatePageHeaders)
 app.add_middleware(CORSMiddleware, allow_origins=[o.strip() for o in settings.cors_origins.split(",") if o.strip()],
                    allow_credentials=True, allow_methods=["*"], allow_headers=["*"])
 app.include_router(auth.router)
