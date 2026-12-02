@@ -4,6 +4,7 @@ import AIModels from "./AIModels";
 import Backups from "./Backups";
 import FinalRoundSetup from "./FinalRoundSetup";
 import { api } from "../api";
+import { useAuth } from "../auth";
 import { EmailTemplateEditor, type PlaceholderGroup } from "../components/EmailTemplateEditor";
 import { JobLog } from "../components/JobLog";
 import { ErrorNote, JobProgress, Modal, fmtDate } from "../components/ui";
@@ -304,8 +305,36 @@ export function JobsPage() {
   return (
     <div className="p-5 space-y-4 max-w-[1200px]">
       <div><h1 className="text-xl font-semibold">Jobs</h1>
-        <p className="text-sm text-muted">Background AI work: progress, logs and cancel.</p></div>
+        <p className="text-sm text-muted">Background AI work: progress, logs, pause, resume and cancel.</p></div>
       <Jobs />
+    </div>
+  );
+}
+
+function JobControls({ jobs, reload }: { jobs: Job[]; reload: () => void }) {
+  const { user } = useAuth();
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const n = (...st: string[]) => jobs.filter((j) => st.includes(j.status)).length;
+  const running = n("queued", "running"), pausing = n("pausing", "cancelling"), paused = n("paused");
+  if (!running && !pausing && !paused) return <p className="text-xs text-muted">No jobs are running. It is safe to restart the server.</p>;
+  const call = async (path: string) => { setBusy(true); setErr(null); try { await api.post(path); reload(); } catch (e) { setErr((e as Error).message); } finally { setBusy(false); } };
+  const tone = running ? "border-brand-200 bg-brand-50" : pausing ? "border-amber-200 bg-amber-50" : "border-emerald-200 bg-emerald-50";
+  return (
+    <div className={`rounded-lg border px-4 py-3 text-sm space-y-1 ${tone}`}>
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-medium">{[running && `${running} running`, pausing && `${pausing} finishing items in progress`, paused && `${paused} paused`].filter(Boolean).join(" · ")}</span>
+        {user?.role === "admin" && <span className="flex gap-2 ml-auto">
+          {running > 0 && <button className="btn-ghost !py-1" disabled={busy} onClick={() => call("/api/jobs/pause-all")}>Pause all</button>}
+          {paused > 0 && <button className="btn-primary !py-1" disabled={busy} onClick={() => call("/api/jobs/resume-all")}>Resume all</button>}
+        </span>}
+      </div>
+      <p className="text-xs text-slate-600">
+        {running ? "To deploy a new version, pause the jobs first and restart once nothing is running." :
+          pausing ? "Waiting for the items already in progress to finish. Restart once this says it is safe." :
+            "Safe to restart the server now. Paused jobs stay paused across a restart and continue where they stopped when resumed."}
+        {" "}A job that is running when the server stops is paused automatically and can be resumed.</p>
+      <ErrorNote error={err} />
     </div>
   );
 }
@@ -319,15 +348,16 @@ function Jobs() {
   useEffect(() => { load(); const t = setInterval(load, 3000); return () => clearInterval(t); }, [load]);
   return (
     <div className="space-y-3">
+      <JobControls jobs={jobs} reload={load} />
       <div className="flex gap-2"><button className="btn-ghost" onClick={async () => { await api.post("/api/pipeline/analytics", {}); load(); }}>Recompute clusters & ranks</button>
         <button className="btn-ghost" onClick={async () => { await api.post("/api/pipeline/phase1", { force: true }); load(); }}>Force full re-process</button></div>
       {jobs.map((j) => {
         const c = j.log_counts ?? {};
         const total = (c.info ?? 0) + (c.warning ?? 0) + (c.error ?? 0);
-        const active = ["queued", "running", "cancelling"].includes(j.status);
+        const active = ["queued", "running", "cancelling", "pausing"].includes(j.status);
         return (
           <div key={j.id} className="space-y-1">
-            <JobProgress job={j} />
+            <JobProgress job={j} onChange={load} />
             <div className="text-xs text-muted flex flex-wrap items-center gap-3 px-1">
               <span>#{j.id} · {j.created_by} · {fmtDate(j.created_at)}{j.finished_at ? ` → ${fmtDate(j.finished_at)}` : ""}</span>
               <button className={`underline ${openId === j.id ? "text-brand-700 font-medium" : ""}`} onClick={() => toggle(j.id)}>

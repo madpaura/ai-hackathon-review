@@ -233,7 +233,12 @@ def job_out(j: Job) -> dict:
 
 @router.get("/jobs")
 def list_jobs(db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+    """The latest 30 jobs, plus any older job that is still running or paused."""
     rows = list(db.scalars(select(Job).order_by(Job.id.desc()).limit(30)))
+    ids = {j.id for j in rows}
+    rows += [j for j in db.scalars(select(Job).where(Job.status.in_(jobs.BUSY)).order_by(Job.id.desc()))
+             if j.id not in ids]
+    rows.sort(key=lambda j: -j.id)
     counts: dict[int, dict[str, int]] = {}
     for jid, level, n in db.execute(select(JobLog.job_id, JobLog.level, func.count())
                                     .where(JobLog.job_id.in_([j.id for j in rows])).group_by(JobLog.job_id, JobLog.level)):
@@ -265,12 +270,51 @@ def get_job(job_id: int, db: Session = Depends(get_db), _: User = Depends(get_cu
 
 
 @router.post("/jobs/{job_id}/cancel")
-def cancel_job(job_id: int, db: Session = Depends(get_db), _: User = Depends(require_reviewer)):
-    j = db.get(Job, job_id)
-    if j and j.status in ("queued", "running"):
-        j.status = "cancelling"
-        db.commit()
+def cancel_job(job_id: int, user: User = Depends(require_reviewer)):
+    jobs.cancel(job_id, user.username)
     return {"ok": True}
+
+
+@router.post("/jobs/{job_id}/pause")
+def pause_job(job_id: int, user: User = Depends(require_reviewer)):
+    """Items in progress finish, nothing new starts; the job waits as paused until resumed."""
+    if not jobs.pause(job_id, user.username):
+        raise HTTPException(409, "Only a queued or running job can be paused")
+    return {"ok": True}
+
+
+@router.post("/jobs/{job_id}/resume")
+def resume_job(job_id: int, user: User = Depends(require_reviewer)):
+    try:
+        if not jobs.resume(job_id, user.username):
+            raise HTTPException(409, "Only a paused job can be resumed")
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from e
+    return {"ok": True}
+
+
+@router.post("/jobs/pause-all")
+def pause_all(db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    """Pause every queued or running job, e.g. before restarting the server to deploy a new version."""
+    ids = list(db.scalars(select(Job.id).where(Job.status.in_(["queued", "running"]))))
+    n = sum(jobs.pause(i, user.username) for i in ids)
+    db.add(AuditEvent(actor_name=user.username, action="jobs.pause_all", details={"jobs": ids}))
+    db.commit()
+    return {"paused": n}
+
+
+@router.post("/jobs/resume-all")
+def resume_all(db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    ids = list(db.scalars(select(Job.id).where(Job.status == "paused").order_by(Job.id)))
+    n, errors = 0, {}
+    for i in ids:
+        try:
+            n += jobs.resume(i, user.username)
+        except ValueError as e:
+            errors[i] = str(e)
+    db.add(AuditEvent(actor_name=user.username, action="jobs.resume_all", details={"jobs": ids}))
+    db.commit()
+    return {"resumed": n, "errors": errors}
 
 
 # ---------------- prompts & rubric ----------------

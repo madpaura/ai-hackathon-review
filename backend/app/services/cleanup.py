@@ -28,9 +28,11 @@ def require_allowed() -> None:
 
 
 def require_no_running_jobs(db: Session) -> None:
-    running = db.scalar(select(func.count()).select_from(Job).where(Job.status.in_(["queued", "running", "cancelling"])))
+    from .jobs import BUSY
+    running = db.scalar(select(func.count()).select_from(Job).where(Job.status.in_(BUSY)))
     if running:
-        raise HTTPException(409, f"{running} background job(s) are running. Wait for them to finish (Admin → Jobs) and try again.")
+        raise HTTPException(409, f"{running} background job(s) are running or paused. Let them finish, or cancel "
+                                 "them (Jobs), and try again.")
 
 
 def backup_database(label: str) -> str | None:

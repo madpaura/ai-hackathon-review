@@ -90,7 +90,8 @@ def job_scoring_run(ctx: jobs.JobContext) -> dict:
         r = ctx.run_parallel(lambda i: _score_one(run_id, i, version, reuse), ids,
                              lambda: concurrency.value("parallel_ideas"), "idea", labels=labels)
     except jobs.Cancelled as c:
-        status, r = "cancelled", {"done": c.result.get("done", 0), "failed": c.result.get("failed", {})}
+        status = "paused" if ctx.is_pausing() else "cancelled"
+        r = {"done": c.result.get("done", 0), "failed": c.result.get("failed", {})}
         raise
     except Exception:
         status = "failed"
@@ -98,7 +99,7 @@ def job_scoring_run(ctx: jobs.JobContext) -> dict:
     finally:
         with SessionLocal() as db:
             run = db.get(ScoringRun, run_id)
-            run.status, run.finished_at = status, now()
+            run.status, run.finished_at = status, (None if status == "paused" else now())
             run.failed = len(r.get("failed") or {})
             run.scored = max(0, r.get("done", 0) - run.failed)
             db.commit()

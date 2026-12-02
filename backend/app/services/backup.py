@@ -265,7 +265,7 @@ def restore(name: str, actor: str) -> dict:
     from .. import concurrency
     concurrency.invalidate()
     with SessionLocal() as db:
-        db.execute(update(Job).where(Job.status.in_(["running", "queued", "cancelling"]))
+        db.execute(update(Job).where(Job.status.in_(["running", "queued", "cancelling", "pausing", "paused"]))
                    .values(status="failed", error="Restored from a backup taken while this job was running",
                            finished_at=now()))
         db.add(AuditEvent(actor_name=actor, action="backup.restore", target=name,

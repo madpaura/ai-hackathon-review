@@ -116,30 +116,43 @@ export function useJob(jobId: number | null, onDone?: (j: Job) => void) {
   return job;
 }
 
-export function JobProgress({ job }: { job: Job | null }) {
+export function JobProgress({ job, onChange }: { job: Job | null; onChange?: () => void }) {
   const { user } = useAuth();
-  const [requested, setRequested] = useState(false);
+  const [requested, setRequested] = useState("");
+  const [err, setErr] = useState("");
+  const status = job?.status;
+  useEffect(() => { setRequested(""); }, [status]);
   if (!job) return null;
   const pct = job.total ? Math.round((job.progress / job.total) * 100) : 0;
   const tone = job.status === "failed" ? "bg-rose-500" : job.status === "done" ? "bg-emerald-500"
-    : job.status === "cancelled" ? "bg-slate-400" : job.status === "cancelling" ? "bg-amber-500" : "bg-brand-500";
+    : job.status === "cancelled" ? "bg-slate-400" : ["cancelling", "pausing", "paused"].includes(job.status) ? "bg-amber-500" : "bg-brand-500";
   const active = job.status === "queued" || job.status === "running";
-  const label = job.status === "cancelling" ? "cancelling…" : job.status;
+  const label = job.status === "cancelling" ? "cancelling…" : job.status === "pausing" ? "pausing…" : job.status;
+  const staff = user?.role === "admin" || user?.role === "reviewer";
+  const act = async (what: "pause" | "resume" | "cancel") => {
+    setRequested(what); setErr("");
+    try { await api.post(`/api/jobs/${job.id}/${what}`); onChange?.(); } catch (e) { setRequested(""); setErr((e as Error).message); }
+  };
   return (
     <div className="card px-4 py-3">
-      <div className="flex justify-between items-center gap-3 text-sm mb-1.5">
-        <span className="font-medium">{job.kind.replaceAll("_", " ")} · {label}</span>
-        <span className="flex items-center gap-3">
+      <div className="flex flex-wrap justify-between items-center gap-x-3 gap-y-1 text-sm mb-1.5">
+        <span className="font-medium">{job.kind.replaceAll("_", " ")} · <span className={["paused", "pausing"].includes(job.status) ? "text-amber-700" : ""}>{label}</span></span>
+        <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <span className="text-muted tabular-nums">{job.progress}/{job.total} {job.message && `· ${job.message}`}</span>
-          {(user?.role === "admin" || user?.role === "reviewer") && <Link className="text-xs text-muted underline" to={`/jobs?job=${job.id}`} title="Open this job's log">log</Link>}
-          {active && (user?.role === "admin" || user?.role === "reviewer") && (
-            <button className="btn-ghost !py-0.5 !text-xs !text-rose-700" disabled={requested} title="Stop this job. Items not yet started are skipped; items already in progress finish."
-              onClick={async () => { setRequested(true); try { await api.post(`/api/jobs/${job.id}/cancel`); } catch { setRequested(false); } }}>
-              {requested ? "Cancelling…" : "Cancel"}
-            </button>
+          {staff && <Link className="text-xs text-muted underline" to={`/jobs?job=${job.id}`} title="Open this job's log">log</Link>}
+          {staff && active && (
+            <button className="btn-ghost !py-0.5 !text-xs" disabled={!!requested} title="Items in progress finish, nothing new starts. Resume later to continue where it stopped, even after a server restart."
+              onClick={() => act("pause")}>{requested === "pause" ? "Pausing…" : "Pause"}</button>)}
+          {staff && job.status === "paused" && (
+            <button className="btn-primary !py-0.5 !text-xs" disabled={!!requested} title="Continue with the items not finished yet"
+              onClick={() => act("resume")}>{requested === "resume" ? "Resuming…" : "Resume"}</button>)}
+          {staff && (active || job.status === "paused" || job.status === "pausing") && (
+            <button className="btn-ghost !py-0.5 !text-xs !text-rose-700" disabled={!!requested} title="Stop this job for good. Items not yet started are skipped; items already in progress finish."
+              onClick={() => act("cancel")}>{requested === "cancel" ? "Cancelling…" : "Cancel"}</button>
           )}
         </span>
       </div>
+      {err && <div className="text-xs text-rose-700 mb-1">{err}</div>}
       <div className="h-2 rounded-full bg-slate-100 overflow-hidden"><div className={`h-full ${tone} transition-all`} style={{ width: `${job.status === "done" ? 100 : pct}%` }} /></div>
       {job.status === "failed" && <pre className="mt-2 text-xs text-rose-700 whitespace-pre-wrap max-h-40 overflow-auto">{job.error}</pre>}
     </div>

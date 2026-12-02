@@ -1,10 +1,13 @@
 """Minimal DB-backed background job runner (thread pool).
 
-Jobs survive as records (progress, result, error). On restart, jobs that were
-running are marked failed so the UI never shows phantom progress.
+Jobs survive as records (progress, result, error, checkpoint). A job can be paused: items
+already in progress finish, nothing new starts, and the job waits as `paused`. Resuming runs
+it again with the same parameters; `run_parallel` skips the items its checkpoint says are
+finished. A server restart pauses the jobs that were running, so deploying never loses work.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 import threading
 import time
@@ -16,13 +19,15 @@ from sqlalchemy import update
 
 from ..config import get_settings
 from ..db import SessionLocal
-from ..models import Job, JobLog, now
+from ..models import Job, JobLog, ScoringRun, now
 
 log = logging.getLogger(__name__)
 _registry: dict[str, Callable[["JobContext"], dict | None]] = {}
 _executor: ThreadPoolExecutor | None = None
 _lock = threading.Lock()
 MAX_LOG_LINES = 5000  # per job; beyond this only warnings and errors are kept
+ACTIVE = ("queued", "running", "cancelling", "pausing")  # a worker owns (or will own) the job
+BUSY = ACTIVE + ("paused",)  # will touch data again: block destructive admin actions
 
 # The job a thread is working for, so code deep in the pipeline can write to that job's log.
 _tls = threading.local()
@@ -83,12 +88,14 @@ class Cancelled(Exception):
 
 
 class JobContext:
-    def __init__(self, job_id: int, params: dict, actor: str):
+    def __init__(self, job_id: int, params: dict, actor: str, checkpoint: dict | None = None):
         self.job_id, self.params, self.actor = job_id, params, actor
         self._lock = threading.Lock()
         self._log_lock = threading.Lock()
         self._log_lines = 0
         self._cancel = threading.Event()
+        self._checkpoint: dict = dict(checkpoint or {})
+        self._batches = 0  # run_parallel calls so far in this run (part of the checkpoint key)
 
     def log(self, message: str, level: str = "info") -> None:
         """Append one line to this job's log (thread-safe)."""
@@ -130,13 +137,20 @@ class JobContext:
         self._update(message=message)
 
     def is_cancelled(self) -> bool:
-        """True once an admin asked to cancel (sticky; cheap after the first positive)."""
+        """True once someone asked to cancel or pause (sticky; cheap after the first positive).
+
+        Either way the job stops starting new work; `_run` decides afterwards whether it ends
+        as cancelled or waits as paused."""
         if self._cancel.is_set():
             return True
         with SessionLocal() as db:
-            if db.get(Job, self.job_id).status == "cancelling":
+            if db.get(Job, self.job_id).status in ("cancelling", "pausing"):
                 self._cancel.set()
         return self._cancel.is_set()
+
+    def is_pausing(self) -> bool:
+        with SessionLocal() as db:
+            return db.get(Job, self.job_id).status == "pausing"
 
     def check_cancelled(self) -> None:
         if self.is_cancelled():
@@ -154,11 +168,21 @@ class JobContext:
         want = workers if callable(workers) else (lambda: workers)
         name = (lambda i: (labels or {}).get(i) or f"{noun} #{i}")
         timed = carry(lambda i: (time.monotonic(), fn(i)))  # worker threads log to this job
-        failed: dict[int, str] = {}
-        done = 0
-        queue = list(ids)
+        # checkpoint: items finished before a pause or restart are not run again
+        self._batches += 1
+        key = f"{self._batches}:{noun}:{len(ids)}:" + hashlib.sha1(",".join(map(str, sorted(ids))).encode()).hexdigest()[:12]
+        cp = self._checkpoint.setdefault(key, {"done": [], "failed": {}})
+        failed: dict[int, str] = {int(k): v for k, v in (cp.get("failed") or {}).items()}
+        finished_before = set(cp.get("done") or []) | set(failed)
+        todo = [i for i in ids if i not in finished_before]
+        prior = len(ids) - len(todo)
+        if prior:
+            self.log(f"Resuming: {prior} {noun}(s) finished before the pause are skipped, {len(todo)} to go")
+            self.advance(n=prior)
+        done = prior
+        queue = list(todo)
         queue.reverse()  # pop() from the end keeps the original order
-        cap = max(1, min(len(ids), 64))
+        cap = max(1, min(len(todo) or 1, 64))
         pool = ThreadPoolExecutor(max_workers=cap, thread_name_prefix=f"job{self.job_id}")
         running: dict = {}
         cancelled = False
@@ -181,19 +205,28 @@ class JobContext:
                     secs = time.monotonic() - t0
                     if err:
                         failed[i] = str(err)
+                        cp["failed"][str(i)] = str(err)[:500]
                         self.log(f"✗ {name(i)} failed after {secs:.1f}s: {err}", "error")
-                    elif log_success:
-                        self.log(f"✓ {name(i)} ({secs:.1f}s)")
-                if finished and not cancelled:
-                    self.advance(self._eta(done, len(ids), len(running), len(failed), started, noun), n=len(finished))
+                    else:
+                        cp["done"].append(i)
+                        if log_success:
+                            self.log(f"✓ {name(i)} ({secs:.1f}s)")
+                if finished:
+                    self._update(checkpoint={k: {"done": list(v["done"]), "failed": dict(v["failed"])}
+                                             for k, v in self._checkpoint.items()})
+                if finished:  # items that finish after a pause or cancel request still count
+                    self.advance("" if cancelled else
+                                 self._eta(done - prior, len(todo), len(running), len(failed), started, noun),
+                                 n=len(finished))
                 if not cancelled and self.is_cancelled():
                     cancelled = True
                     queue_left = list(queue)
                     queue.clear()
-                    self.message(f"Cancelling: finishing {len(running)} {noun}(s) already in progress" if running
-                                 else "Cancelling")
-                    self.log(f"Cancel requested: {len(queue_left)} {noun}(s) skipped, waiting for {len(running)} in progress",
-                             "warning")
+                    what = "Pausing" if self.is_pausing() else "Cancelling"
+                    self.message(f"{what}: finishing {len(running)} {noun}(s) already in progress" if running else what)
+                    self.log(f"{'Pause' if what == 'Pausing' else 'Cancel'} requested: {len(queue_left)} {noun}(s) "
+                             f"{'left for later' if what == 'Pausing' else 'skipped'}, waiting for {len(running)} "
+                             "in progress", "warning")
         finally:
             pool.shutdown(wait=True, cancel_futures=True)
         if cancelled:
@@ -257,12 +290,17 @@ def _run(job_id: int) -> None:
         job = db.get(Job, job_id)
         if job.status == "cancelling":
             job.status, job.finished_at = "cancelled", now()
+            _sync_run(db, job)
+            db.commit()
+            return
+        if job.status in ("pausing", "paused"):  # paused while still waiting for a worker
+            job.status, job.message = "paused", "Paused before it started"
             db.commit()
             return
         job.status = "running"
         db.commit()
-        kind, params, actor = job.kind, dict(job.params or {}), job.created_by
-    ctx = JobContext(job_id, params, actor)
+        kind, params, actor, checkpoint = job.kind, dict(job.params or {}), job.created_by, dict(job.checkpoint or {})
+    ctx = JobContext(job_id, params, actor, checkpoint)
     shown = {k: v for k, v in params.items() if v not in (None, [], "", False)}
     if isinstance(shown.get("idea_ids"), list) and len(shown["idea_ids"]) > 10:
         shown["idea_ids"] = f"{len(shown['idea_ids'])} ideas"
@@ -277,9 +315,14 @@ def _run(job_id: int) -> None:
         ctx._update(status="done", result=result, finished_at=now())
     except Cancelled as c:
         r = c.result
-        msg = f"Cancelled after {r['done']} of {r['done'] + r['skipped']}" if "done" in r and "skipped" in r else "Cancelled"
-        ctx.log(f"{msg} ({_dur(time.monotonic() - started)})", "warning")
-        ctx._update(status="cancelled", finished_at=now(), message=msg, result=r)
+        if ctx.is_pausing():
+            msg = f"Paused after {r['done']} of {r['done'] + r['skipped']}" if "done" in r and "skipped" in r else "Paused"
+            ctx.log(f"{msg} ({_dur(time.monotonic() - started)}). Resume to continue where it stopped.", "warning")
+            ctx._update(status="paused", message=msg, result=r)
+        else:
+            msg = f"Cancelled after {r['done']} of {r['done'] + r['skipped']}" if "done" in r and "skipped" in r else "Cancelled"
+            ctx.log(f"{msg} ({_dur(time.monotonic() - started)})", "warning")
+            ctx._update(status="cancelled", finished_at=now(), message=msg, result=r)
     except Exception as e:  # noqa: BLE001 — record any failure on the job
         _tls.ctx = None  # the traceback goes to the server log; the job log gets one readable line
         log.exception("job %s failed", job_id)
@@ -305,8 +348,77 @@ def _summary(result: dict) -> str:
     return "; ".join(parts)[:500]
 
 
-def recover_on_startup() -> None:
+# ---------------- pause / resume / cancel ----------------
+def _log_line(db, job_id: int, message: str, level: str = "info") -> None:
+    db.add(JobLog(job_id=job_id, level=level, message=message))
+
+
+def _sync_run(db, job: Job) -> None:
+    """Keep a scoring run's own status in step with its job."""
+    if job.kind == "scoring_run" and (job.params or {}).get("run_id"):
+        run = db.get(ScoringRun, int(job.params["run_id"]))
+        if run and run.status in ("queued", "running", "paused"):
+            run.status = {"paused": "paused", "queued": "queued"}.get(job.status, "cancelled")
+            if run.status == "cancelled":
+                run.finished_at = now()
+
+
+def pause(job_id: int, actor: str) -> bool:
+    """Ask a job to pause: items in progress finish, nothing new starts. True if the request was taken."""
     with SessionLocal() as db:
-        db.execute(update(Job).where(Job.status.in_(["running", "queued", "cancelling"]))
-                   .values(status="failed", error="Server restarted while job was running", finished_at=now()))
+        job = db.get(Job, job_id)
+        if not job or job.status not in ("queued", "running"):
+            return False
+        job.status = "pausing"
+        _log_line(db, job_id, f"Pause requested by {actor}", "warning")
+        db.commit()
+    return True
+
+
+def resume(job_id: int, actor: str) -> bool:
+    with SessionLocal() as db:
+        job = db.get(Job, job_id)
+        if not job or job.status != "paused":
+            return False
+        if job.kind not in _registry:
+            raise ValueError(f"This server no longer knows how to run '{job.kind}' jobs")
+        job.status, job.message, job.error, job.finished_at = "queued", "Resuming", "", None
+        done = sum(len(v.get("done") or []) + len(v.get("failed") or {}) for v in (job.checkpoint or {}).values())
+        _log_line(db, job_id, f"Resumed by {actor}" + (f" · {done} item(s) already finished are skipped" if done else ""))
+        _sync_run(db, job)
+        db.commit()
+    _pool().submit(_run, job_id)
+    return True
+
+
+def cancel(job_id: int, actor: str) -> bool:
+    with SessionLocal() as db:
+        job = db.get(Job, job_id)
+        if not job:
+            return False
+        if job.status == "paused":  # no worker owns it: cancel right away
+            job.status, job.finished_at, job.message = "cancelled", now(), "Cancelled while paused"
+            _log_line(db, job_id, f"Cancelled by {actor} while paused", "warning")
+            _sync_run(db, job)
+        elif job.status in ("queued", "running", "pausing"):
+            job.status = "cancelling"
+        else:
+            return False
+        db.commit()
+    return True
+
+
+def recover_on_startup() -> None:
+    """Jobs that were running when the server stopped wait as paused, ready to resume."""
+    with SessionLocal() as db:
+        for job in db.query(Job).filter(Job.status.in_(["running", "queued", "pausing", "cancelling"])):
+            if job.status == "cancelling":
+                job.status, job.finished_at, job.message = "cancelled", now(), "Cancelled (server restarted)"
+            else:
+                was = job.status
+                job.status, job.message = "paused", "Paused by a server restart. Resume to continue."
+                _log_line(db, job.id, "Server restarted while this job was "
+                          + ("being paused" if was == "pausing" else was)
+                          + ". It is paused; resume to continue where it stopped.", "warning")
+            _sync_run(db, job)
         db.commit()

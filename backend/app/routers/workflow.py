@@ -143,9 +143,10 @@ def list_runs(db: Session = Depends(get_db), _: User = Depends(get_current_user)
 
 @router.post("/runs")
 def create_run(body: RunIn, db: Session = Depends(get_db), admin: User = Depends(require_reviewer)):
-    busy = db.scalar(select(ScoringRun.id).where(ScoringRun.status.in_(["queued", "running"])))
+    busy = db.scalar(select(ScoringRun).where(ScoringRun.status.in_(["queued", "running", "paused"])))
     if busy:
-        raise HTTPException(409, f"Run {busy} is still in progress; wait for it or cancel it first")
+        raise HTTPException(409, f"Run {busy.id} is {'paused' if busy.status == 'paused' else 'still in progress'}; "
+                                 "resume or cancel it first (Jobs)")
     try:
         run = runs.create(db, name=body.name, notes=body.notes, prompt_version=body.prompt_version,
                           idea_ids=body.idea_ids, reuse=body.reuse, actor=admin.username)
@@ -187,7 +188,7 @@ def delete_run(run_id: int, db: Session = Depends(get_db), admin: User = Depends
     run = db.get(ScoringRun, run_id)
     if not run:
         raise HTTPException(404, "Run not found")
-    if run.status in ("queued", "running"):
+    if run.status in ("queued", "running", "paused"):
         raise HTTPException(409, "Cancel the run before deleting it")
     db.delete(run)
     db.add(AuditEvent(actor_name=admin.username, action="run.delete", details={"run_id": run_id, "name": run.name}))

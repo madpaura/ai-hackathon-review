@@ -34,7 +34,7 @@ export default function Runs() {
   const [err, setErr] = useState<string | null>(null);
   const [newRun, setNewRun] = useState(false);
   const [msg, setMsg] = useState("");
-  const active = runs?.find((r) => r.status === "queued" || r.status === "running");
+  const active = runs?.find((r) => ["queued", "running", "paused"].includes(r.status));
   const job = useJob(active?.job_id ?? null, () => load());
   const load = useCallback(() => api.get<Run[]>("/api/runs").then(setRuns).catch((e) => setErr(e.message)), []);
   useEffect(() => { load(); api.get<typeof ext>("/api/external").then(setExt).catch(() => {}); }, [load]);
@@ -62,7 +62,7 @@ export default function Runs() {
           <p className="text-sm text-muted">Re-score ideas with a different prompt version without touching the live scores, then compare runs with each other and with the panel's own decisions. When a run looks better, make it live. Scores imported from other systems (<Link className="underline" to="/external">External reviews</Link>) can be compared here too.</p></div>
         {admin && <button className="btn-primary" disabled={!!active} onClick={() => setNewRun(true)}>+ New run</button>}
       </div>
-      {active && <JobProgress job={job} />}
+      {active && <JobProgress job={job} onChange={load} />}
       <ErrorNote error={err} />{msg && <div className="text-sm text-emerald-700">{msg}</div>}
 
       <div className="card overflow-x-auto">
@@ -86,7 +86,7 @@ export default function Runs() {
                 <td className="text-xs text-muted pt-2.5">{fmtDate(r.created_at)} · {r.created_by}</td>
                 <td className="text-right whitespace-nowrap pr-2 pt-1.5">
                   {admin && r.status === "done" && !r.applied_at && <button className="btn-ghost !text-xs" onClick={() => apply(r)} title="Copy this run's scores to the live ideas and activate its prompt version">Make live</button>}
-                  {canDelete && r.status !== "running" && r.status !== "queued" && <button className="btn-ghost !text-xs !text-rose-700" onClick={() => remove(r)}>Delete</button>}
+                  {canDelete && !["running", "queued", "paused"].includes(r.status) && <button className="btn-ghost !text-xs !text-rose-700" onClick={() => remove(r)}>Delete</button>}
                 </td>
               </tr>))}
             {ext.map((x) => (
