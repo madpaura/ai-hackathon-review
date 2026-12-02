@@ -4,6 +4,7 @@ import AIModels from "./AIModels";
 import Backups from "./Backups";
 import FinalRoundSetup from "./FinalRoundSetup";
 import { api } from "../api";
+import { EmailTemplateEditor, type PlaceholderGroup } from "../components/EmailTemplateEditor";
 import { JobLog } from "../components/JobLog";
 import { ErrorNote, JobProgress, Modal, fmtDate } from "../components/ui";
 import type { Job, User } from "../types";
@@ -140,17 +141,14 @@ const EVENT_LABEL: Record<string, string> = { FINAL_INVITE: "Submission link", S
 function EmailSettings() {
   const [cfg, setCfg] = useState<EmailCfg | null>(null);
   const [events, setEvents] = useState<string[]>([]);
-  const [placeholders, setPlaceholders] = useState<string[]>([]);
+  const [catalog, setCatalog] = useState<PlaceholderGroup[]>([]);
   const [password, setPassword] = useState("");
-  const [templates, setTemplates] = useState<Record<string, { subject: string; body: string }>>({});
-  const [tplEvent, setTplEvent] = useState("SHORTLISTED");
   const [testTo, setTestTo] = useState("");
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
-    api.get<{ config: EmailCfg; events: string[]; placeholders: string[] }>("/api/email/config").then((r) => { setCfg(r.config); setEvents(r.events); setPlaceholders(r.placeholders); });
-    api.get<typeof templates>("/api/email/templates").then(setTemplates);
+    api.get<{ config: EmailCfg; events: string[]; catalog: PlaceholderGroup[] }>("/api/email/config").then((r) => { setCfg(r.config); setEvents(r.events); setCatalog(r.catalog); });
   }, []);
   if (!cfg) return null;
   const set = <K extends keyof EmailCfg>(k: K, v: EmailCfg[K]) => setCfg({ ...cfg, [k]: v });
@@ -159,10 +157,6 @@ function EmailSettings() {
     try { const r = await api.put<EmailCfg>("/api/email/config", { ...cfg, ...(password ? { password } : {}) }); setCfg(r); setPassword(""); setMsg("Email settings saved."); return true; }
     catch (e) { setErr((e as Error).message); return false; }
   }
-  async function saveTemplates() {
-    setErr(null); setMsg("");
-    try { setTemplates(await api.put("/api/email/templates", templates)); setMsg("Templates saved. New emails use them; already-queued emails keep their text."); } catch (e) { setErr((e as Error).message); }
-  }
   async function sendTest() {
     setBusy(true); setErr(null); setMsg("");
     try { if (await saveCfg()) { await api.post("/api/email/test", { to: testTo }); setMsg(`Test email sent to ${testTo}.`); } } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
@@ -170,7 +164,6 @@ function EmailSettings() {
   const txt = (k: keyof EmailCfg, label: string, ph = "", hint = "") => (
     <div><label className="label">{label}</label><input className="input" value={String(cfg[k] ?? "")} placeholder={ph} onChange={(e) => set(k, e.target.value as never)} />{hint && <p className="text-xs text-muted mt-0.5">{hint}</p>}</div>
   );
-  const tpl = templates[tplEvent] || { subject: "", body: "" };
   return (
     <div className="space-y-4">
       <div className="card p-4 space-y-3">
@@ -228,18 +221,9 @@ function EmailSettings() {
       </div>
       <div className="flex justify-end"><button className="btn-primary" onClick={saveCfg}>Save email settings</button></div>
 
-      <div className="card p-4 space-y-3">
-        <div className="flex justify-between items-center"><div className="font-semibold">Email templates</div>
-          <div className="flex gap-1">{events.map((e) => <button key={e} className={`tab ${tplEvent === e ? "tab-active" : ""}`} onClick={() => setTplEvent(e)}>{EVENT_LABEL[e] || e}</button>)}</div></div>
-        <p className="text-xs text-muted">Placeholders: {placeholders.map((p) => <code key={p} className="bg-slate-100 rounded px-1 mr-1">{`{{${p}}}`}</code>)}</p>
-        <div><label className="label">Subject</label><input className="input" value={tpl.subject} onChange={(e) => setTemplates({ ...templates, [tplEvent]: { ...tpl, subject: e.target.value } })} /></div>
-        <div><label className="label">Body (plain text; an HTML version is generated automatically)</label><textarea className="input font-mono !text-xs" rows={14} value={tpl.body} onChange={(e) => setTemplates({ ...templates, [tplEvent]: { ...tpl, body: e.target.value } })} /></div>
-        <div className="flex justify-end gap-2">
-          <button className="btn-ghost" onClick={async () => setTemplates(await api.post(`/api/email/templates/${tplEvent}/reset`))}>Reset to default</button>
-          <button className="btn-primary" onClick={saveTemplates}>Save templates</button>
-        </div>
-      </div>
       <ErrorNote error={err} />{msg && <div className="text-sm text-emerald-700">{msg}</div>}
+
+      <EmailTemplateEditor events={events} eventLabel={EVENT_LABEL} catalog={catalog} />
     </div>
   );
 }

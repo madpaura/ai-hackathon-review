@@ -20,7 +20,7 @@ router = APIRouter(prefix="/api", tags=["email"])
 @router.get("/email/config")
 def get_config(db: Session = Depends(get_db), _: User = Depends(require_reviewer)):
     return {"config": notify.public_config(db), "events": list(notify.ALL_EVENTS),
-            "placeholders": notify.PLACEHOLDERS}
+            "placeholders": notify.PLACEHOLDERS, "catalog": notify.placeholder_catalog(db)}
 
 
 @router.put("/email/config")
@@ -68,17 +68,42 @@ def send_test(body: TestIn, db: Session = Depends(get_db), user: User = Depends(
 
 
 class PreviewIn(BaseModel):
-    idea_id: int
+    idea_id: int | None = None  # None: an idea that fits the event
     event: str
     reason: str = ""
+    subject: str | None = None  # unsaved template text; None uses the saved template
+    body: str | None = None
 
 
 @router.post("/email/preview")
-def preview(body: PreviewIn, db: Session = Depends(get_db), _: User = Depends(require_reviewer)):
+def preview(body: PreviewIn, db: Session = Depends(get_db), _: User = Depends(require_admin)):
     if body.event not in notify.ALL_EVENTS:
         raise HTTPException(400, "Unknown event")
-    idea = get_idea(db, body.idea_id)
-    return notify.build(db, idea, body.event, body.reason or idea.decision_reason or idea.verdict_reason)
+    idea = get_idea(db, body.idea_id) if body.idea_id else notify.sample_idea(db, body.event)
+    if not idea:
+        raise HTTPException(404, "Import ideas first to preview an email")
+    saved = notify.get_templates(db)[body.event]
+    tpl = {"subject": saved["subject"] if body.subject is None else body.subject,
+           "body": saved["body"] if body.body is None else body.body}
+    reason = body.reason or (idea.verdict_reason if body.event in notify.PHASE2_EVENTS else idea.decision_reason) or ""
+    out = notify.preview(db, idea, body.event, reason, tpl)
+    db.rollback()  # a preview never changes anything
+    return out
+
+
+@router.get("/email/preview-ideas")
+def preview_ideas(event: str = "", q: str = "", db: Session = Depends(get_db), _: User = Depends(require_admin)):
+    """Ideas to preview a template with; ideas that have this decision come first."""
+    query = select(Idea)
+    if q.strip():
+        like = f"%{q.strip()}%"
+        query = query.where(Idea.project_id.ilike(like) | Idea.ai_title.ilike(like) | Idea.employee_name.ilike(like)
+                            | Idea.problem_statement.ilike(like))
+    want = "SHORTLISTED" if event in notify.INVITE_EVENTS else event
+    rows = list(db.scalars(query.order_by(Idea.id).limit(400)))
+    rows.sort(key=lambda i: (want not in (i.final_decision, i.final_verdict), i.id))
+    return [{"id": i.id, "project_id": i.project_id, "title": i.title[:120],
+             "decision": i.final_verdict or i.final_decision or i.status} for i in rows[:60]]
 
 
 # ---------------- outbox ----------------
