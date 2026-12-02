@@ -265,21 +265,75 @@ def save_config(db: Session, data: dict, actor: str) -> dict:
     return public_config(db)
 
 
-def get_templates(db: Session) -> dict[str, dict[str, str]]:
+CUSTOM_PREFIX = "CUSTOM_"  # custom templates: CUSTOM_<n>, also the Notification.event of what they queue
+CUSTOM_STARTER = {
+    "subject": "{{hackathon_name}}: an update for \"{{title}}\"",
+    "body": "Hi {{first_name}},\n\nWrite your message here.\n\n{{from_name}}",
+    "cc": "",
+}
+
+
+def is_custom(key: str) -> bool:
+    return key.startswith(CUSTOM_PREFIX)
+
+
+def get_templates(db: Session) -> dict[str, dict]:
+    """Built-in templates (one per decision) followed by the custom ones, in the order they were created."""
     stored = _get(db, "email_templates", {}) or {}
-    return {e: {"cc": "", **DEFAULT_TEMPLATES[e], **stored.get(e, {})} for e in ALL_EVENTS}
+    out: dict[str, dict] = {e: {"cc": "", **DEFAULT_TEMPLATES[e], **stored.get(e, {}), "custom": False}
+                            for e in ALL_EVENTS}
+    customs = sorted((k for k in stored if is_custom(k)), key=lambda k: int(k[len(CUSTOM_PREFIX):] or 0))
+    for k in customs:
+        out[k] = {**CUSTOM_STARTER, **stored[k], "custom": True}
+    return out
+
+
+def template_label(db: Session, event: str) -> str:
+    t = get_templates(db).get(event)
+    if is_custom(event):
+        return f"Custom: {t['name']}" if t else "Custom email (template deleted)"
+    return event.replace("_", " ").title()
 
 
 def save_templates(db: Session, data: dict, actor: str) -> dict:
     stored = _get(db, "email_templates", {}) or {}
     for e, t in data.items():
-        if e in ALL_EVENTS and isinstance(t, dict):
-            stored[e] = {"subject": str(t.get("subject", "")), "body": str(t.get("body", "")),
-                         "cc": str(t.get("cc", "") or "").strip()}
+        if not isinstance(t, dict) or not (e in ALL_EVENTS or (is_custom(e) and e in stored)):
+            continue
+        stored[e] = {"subject": str(t.get("subject", "")), "body": str(t.get("body", "")),
+                     "cc": str(t.get("cc", "") or "").strip()}
+        if is_custom(e):
+            stored[e]["name"] = str(t.get("name") or "").strip()[:120] or "Custom email"
     _put(db, "email_templates", stored)
     db.add(AuditEvent(actor_name=actor, action="email.templates", details={"events": list(data)}))
     db.commit()
     return get_templates(db)
+
+
+def create_custom_template(db: Session, name: str, actor: str, copy_of: str | None = None) -> str:
+    stored = _get(db, "email_templates", {}) or {}
+    seq = int(_get(db, "email_custom_seq", 0) or 0) + 1  # never reused, so old outbox entries keep their meaning
+    key = f"{CUSTOM_PREFIX}{seq}"
+    src = get_templates(db).get(copy_of or "") or CUSTOM_STARTER
+    stored[key] = {"name": name.strip()[:120] or f"Custom email {seq}", "subject": src["subject"],
+                   "body": src["body"], "cc": src.get("cc", "")}
+    _put(db, "email_custom_seq", seq)
+    _put(db, "email_templates", stored)
+    db.add(AuditEvent(actor_name=actor, action="email.template_create", target=stored[key]["name"], details={"key": key}))
+    db.commit()
+    return key
+
+
+def delete_custom_template(db: Session, key: str, actor: str) -> bool:
+    stored = _get(db, "email_templates", {}) or {}
+    if not is_custom(key) or key not in stored:
+        return False
+    t = stored.pop(key)
+    _put(db, "email_templates", stored)
+    db.add(AuditEvent(actor_name=actor, action="email.template_delete", target=t.get("name", key),
+                      details={"key": key, "subject": t.get("subject", "")}))
+    db.commit()
+    return True
 
 
 # ---------------- recipients & rendering ----------------
@@ -359,7 +413,9 @@ def context(idea: Idea, event: str, reason: str, cfg: dict, db: Session | None =
     include = cfg.get("include_reason") and reason.strip()
     return {
         "first_name": first or "there", "name": idea.employee_name or "", "title": idea.title,
-        "project_id": idea.project_id, "decision": event.replace("_", " ").title(),
+        "project_id": idea.project_id,
+        "decision": (idea.final_verdict or idea.final_decision or idea.status or "").replace("_", " ").title()
+        if is_custom(event) else event.replace("_", " ").title(),
         "reason": reason if cfg.get("include_reason") else "",
         "feedback": f"**Panel feedback:** {reason.strip()}\n\n" if include else "",
         "team": idea.team_name or idea.team, "hackathon_name": cfg.get("hackathon_name") or "AI Hackathon",
@@ -368,6 +424,9 @@ def context(idea: Idea, event: str, reason: str, cfg: dict, db: Session | None =
         "app_url": cfg.get("app_url") or "", "from_name": cfg.get("from_name") or "The review panel",
         "submission_link": "", "final_round_guide": "",
     } | (_final_round_ctx(db, idea, event, cfg, preview) if db is not None and event in LINK_EVENTS else {})
+
+
+_LINK_KEYS = {"submission_link", "final_round_guide"}  # only these need (and create) a submission link
 
 
 def _final_round_ctx(db: Session, idea: Idea, event: str, cfg: dict, preview: bool = False) -> dict[str, str]:
@@ -494,7 +553,10 @@ def _build(db: Session, idea: Idea, event: str, reason: str, tpl: dict | None = 
     cfg = get_config(db)
     tpl = tpl or get_templates(db)[event]
     ctx = context(idea, event, reason, cfg, db, preview)
-    extra = used_keys(tpl["subject"], tpl["body"], tpl.get("cc", "")) - set(ctx)
+    used = used_keys(tpl["subject"], tpl["body"], tpl.get("cc", ""))
+    if is_custom(event) and used & _LINK_KEYS:  # a custom email to a finalist may carry their submission link
+        ctx |= _final_round_ctx(db, idea, event, cfg, preview)
+    extra = used - set(ctx)
     if extra:
         ctx |= idea_values(db, idea, extra)
     cc = [c.strip() for c in (cfg.get("cc") or "").split(",") if c.strip()]
@@ -532,6 +594,10 @@ def preview(db: Session, idea: Idea, event: str, reason: str, tpl: dict | None =
 
 def sample_idea(db: Session, event: str) -> Idea | None:
     """An idea that fits the event, for previews."""
+    if is_custom(event):  # custom emails go to final-round participants
+        from ..state import PHASE2_STATES
+        return db.scalar(select(Idea).where(Idea.status.in_(PHASE2_STATES)).order_by(Idea.project_id).limit(1)) \
+            or db.scalar(select(Idea).order_by(Idea.id).limit(1))
     col = Idea.final_verdict if event in PHASE2_EVENTS else Idea.final_decision
     want = "SHORTLISTED" if event in INVITE_EVENTS else event
     return db.scalar(select(Idea).where(col == want).order_by(Idea.id).limit(1)) \
@@ -565,6 +631,20 @@ def queue(db: Session, idea: Idea, event: str, reason: str, actor: str, force: b
     cancel_unsent(db, idea.id, _group(event), f"Superseded by {event}")
     msg = build(db, idea, event, reason)
     note = Notification(idea_id=idea.id, event=event, created_by=actor,
+                        status="pending" if msg["to_email"] else "needs_address", **msg)
+    db.add(note)
+    db.flush()
+    return note
+
+
+def latest_reason(idea: Idea) -> str:
+    return (idea.verdict_reason if idea.final_verdict else idea.decision_reason) or ""
+
+
+def queue_custom(db: Session, idea: Idea, key: str, actor: str) -> Notification:
+    """Queue a custom email for one idea. Unlike decision emails it never cancels other unsent emails."""
+    msg = build(db, idea, key, latest_reason(idea))
+    note = Notification(idea_id=idea.id, event=key, created_by=actor,
                         status="pending" if msg["to_email"] else "needs_address", **msg)
     db.add(note)
     db.flush()

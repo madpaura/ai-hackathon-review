@@ -37,7 +37,7 @@ def get_templates(db: Session = Depends(get_db), _: User = Depends(require_revie
 
 
 @router.put("/email/templates")
-def put_templates(body: dict[str, dict[str, str]], db: Session = Depends(get_db), user: User = Depends(require_admin)):
+def put_templates(body: dict[str, dict], db: Session = Depends(get_db), user: User = Depends(require_admin)):
     return notify.save_templates(db, body, user.username)
 
 
@@ -46,6 +46,86 @@ def reset_template(event: str, db: Session = Depends(get_db), user: User = Depen
     if event not in notify.ALL_EVENTS:
         raise HTTPException(404, "Unknown event")
     return notify.save_templates(db, {event: notify.DEFAULT_TEMPLATES[event]}, user.username)
+
+
+class CustomIn(BaseModel):
+    name: str = Field("", max_length=120)
+    copy_of: str | None = None  # start from another template's text
+
+
+@router.post("/email/templates/custom")
+def create_custom(body: CustomIn, db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    key = notify.create_custom_template(db, body.name, user.username, body.copy_of)
+    return {"key": key, "templates": notify.get_templates(db)}
+
+
+@router.post("/email/templates/{key}/delete")
+def delete_custom(key: str, db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    """Delete a custom template. Emails already queued from it keep their text."""
+    if not notify.delete_custom_template(db, key, user.username):
+        raise HTTPException(404, "Only custom templates can be deleted")
+    return notify.get_templates(db)
+
+
+def _template_or_404(db: Session, key: str) -> dict:
+    t = notify.get_templates(db).get(key)
+    if not t:
+        raise HTTPException(404, "Unknown email template")
+    return t
+
+
+class CustomQueueIn(BaseModel):
+    template: str
+    idea_ids: list[int] = Field(min_length=1, max_length=5000)
+    skip_repeats: bool = True  # skip teams that already have this email queued or sent
+
+
+@router.post("/email/custom/queue")
+def queue_custom(body: CustomQueueIn, db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    """Queue a custom email for the chosen final-round participants (review and send in the Email Outbox)."""
+    from ..state import PHASE2_STATES
+    if not notify.is_custom(body.template):
+        raise HTTPException(400, "Choose a custom email template")
+    tpl = _template_or_404(db, body.template)
+    queued, need_addr, repeats, not_final = [], 0, 0, 0
+    for idea in db.scalars(select(Idea).where(Idea.id.in_(body.idea_ids)).order_by(Idea.project_id)):
+        if idea.status not in PHASE2_STATES:
+            not_final += 1
+            continue
+        if body.skip_repeats and db.scalar(select(Notification.id).where(
+                Notification.idea_id == idea.id, Notification.event == body.template,
+                Notification.status.in_(["pending", "needs_address", "sending", "sent"]))):
+            repeats += 1
+            continue
+        n = notify.queue_custom(db, idea, body.template, user.username)
+        queued.append(n)
+        need_addr += n.status == "needs_address"
+    db.add(AuditEvent(actor_name=user.username, action="email.custom_queue", target=tpl["name"],
+                      details={"template": body.template, "queued": len(queued), "skipped_repeats": repeats}))
+    db.commit()
+    job_id = None
+    if notify.auto_send_enabled(db) and (ids := [n.id for n in queued if n.status == "pending"]):
+        job_id = jobs.submit("email_send", {"ids": ids}, user.username).id
+    return {"queued": len(queued), "need_address": need_addr, "skipped_repeats": repeats,
+            "not_final": not_final, "auto_send_job": job_id}
+
+
+@router.get("/email/custom/recipients")
+def custom_recipients(template: str = "", db: Session = Depends(get_db), _: User = Depends(require_admin)):
+    """Final-round participants, with their address and whether they already have this email."""
+    from ..state import PHASE2_STATES
+    cfg = notify.get_config(db)
+    had: dict[int, str] = {}
+    if template:
+        for n in db.scalars(select(Notification).where(Notification.event == template,
+                                                       Notification.status != "cancelled")):
+            had[n.idea_id] = n.status
+    out = []
+    for i in db.scalars(select(Idea).where(Idea.status.in_(PHASE2_STATES)).order_by(Idea.project_id)):
+        out.append({"id": i.id, "project_id": i.project_id, "title": i.title[:160], "status": i.status,
+                    "submitter": i.employee_name, "to_email": notify.resolve_recipient(i, cfg),
+                    "submitted": bool(i.final_submitted_at), "this_email": had.get(i.id, "")})
+    return out
 
 
 class TestIn(BaseModel):
@@ -78,16 +158,17 @@ class PreviewIn(BaseModel):
 
 @router.post("/email/preview")
 def preview(body: PreviewIn, db: Session = Depends(get_db), _: User = Depends(require_admin)):
-    if body.event not in notify.ALL_EVENTS:
+    if body.event not in notify.get_templates(db):
         raise HTTPException(400, "Unknown event")
     idea = get_idea(db, body.idea_id) if body.idea_id else notify.sample_idea(db, body.event)
     if not idea:
         raise HTTPException(404, "Import ideas first to preview an email")
     saved = notify.get_templates(db)[body.event]
-    tpl = {"subject": saved["subject"] if body.subject is None else body.subject,
+    tpl = {"name": saved.get("name", ""),"subject": saved["subject"] if body.subject is None else body.subject,
            "body": saved["body"] if body.body is None else body.body,
            "cc": saved.get("cc", "") if body.cc is None else body.cc}
-    reason = body.reason or (idea.verdict_reason if body.event in notify.PHASE2_EVENTS else idea.decision_reason) or ""
+    reason = body.reason or (notify.latest_reason(idea) if notify.is_custom(body.event) else
+                             idea.verdict_reason if body.event in notify.PHASE2_EVENTS else idea.decision_reason) or ""
     out = notify.preview(db, idea, body.event, reason, tpl)
     db.rollback()  # a preview never changes anything
     return out
@@ -112,16 +193,21 @@ def preview_ideas(event: str = "", q: str = "", db: Session = Depends(get_db), _
         like = f"%{q.strip()}%"
         query = query.where(Idea.project_id.ilike(like) | Idea.ai_title.ilike(like) | Idea.employee_name.ilike(like)
                             | Idea.problem_statement.ilike(like))
+    from ..state import PHASE2_STATES
     want = "SHORTLISTED" if event in notify.INVITE_EVENTS else event
     rows = list(db.scalars(query.order_by(Idea.id).limit(400)))
-    rows.sort(key=lambda i: (want not in (i.final_decision, i.final_verdict), i.id))
+    if notify.is_custom(event):  # custom emails go to final-round participants
+        rows.sort(key=lambda i: (i.status not in PHASE2_STATES, i.id))
+    else:
+        rows.sort(key=lambda i: (want not in (i.final_decision, i.final_verdict), i.id))
     return [{"id": i.id, "project_id": i.project_id, "title": i.title[:120],
              "decision": i.final_verdict or i.final_decision or i.status} for i in rows[:60]]
 
 
 # ---------------- outbox ----------------
-def note_out(n: Notification, idea: Idea | None) -> dict:
+def note_out(n: Notification, idea: Idea | None, labels: dict[str, str] | None = None) -> dict:
     return {"id": n.id, "idea_id": n.idea_id, "project_id": idea.project_id if idea else "",
+            "label": (labels or {}).get(n.event, ""),
             "title": idea.title if idea else "", "submitter": idea.employee_name if idea else "",
             "event": n.event, "to_email": n.to_email, "cc": n.cc, "subject": n.subject, "body": n.body,
             "status": n.status, "error": n.error, "attempts": n.attempts, "created_by": n.created_by,
@@ -137,7 +223,9 @@ def list_notifications(status: str | None = None, idea_id: int | None = None, db
         q = q.where(Notification.status.in_(status.split(",")))
     if idea_id:
         q = q.where(Notification.idea_id == idea_id)
-    return [note_out(n, i) for n, i in db.execute(q.limit(1000)).all()]
+    rows = db.execute(q.limit(1000)).all()
+    labels = {e: notify.template_label(db, e) for e in {n.event for n, _ in rows}}
+    return [note_out(n, i, labels) for n, i in rows]
 
 
 class NoteEdit(BaseModel):
@@ -174,7 +262,7 @@ def edit_notification(note_id: int, body: NoteEdit, db: Session = Depends(get_db
     n.status = "pending" if n.to_email else "needs_address"
     n.error = ""
     db.commit()
-    return note_out(n, db.get(Idea, n.idea_id))
+    return note_out(n, db.get(Idea, n.idea_id), {n.event: notify.template_label(db, n.event)})
 
 
 class IdsIn(BaseModel):

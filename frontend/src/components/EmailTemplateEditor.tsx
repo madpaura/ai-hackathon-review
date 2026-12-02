@@ -10,7 +10,7 @@ interface Preview {
   unknown: string[]; empty: string[]; internal: string[]; cc_skipped: string[];
 }
 interface IdeaPick { id: number; project_id: string; title: string; decision: string }
-type Tpl = { subject: string; body: string; cc?: string };
+export type Tpl = { subject: string; body: string; cc?: string; name?: string; custom?: boolean };
 type Field = "subject" | "body" | "cc";
 
 /** Template editor: every idea field can be inserted, and the result is previewed live for a chosen idea. */
@@ -22,6 +22,7 @@ export function EmailTemplateEditor({ events, eventLabel, catalog }: {
   const [event, setEvent] = useState("SHORTLISTED");
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState<string | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
   const subjectRef = useRef<HTMLInputElement>(null);
   const bodyRef = useRef<HTMLTextAreaElement>(null);
   const ccRef = useRef<HTMLInputElement>(null);
@@ -30,8 +31,33 @@ export function EmailTemplateEditor({ events, eventLabel, catalog }: {
   useEffect(() => { api.get<Record<string, Tpl>>("/api/email/templates").then((t) => { setTemplates(t); setSaved(t); }); }, []);
   const tpl = templates[event] || { subject: "", body: "", cc: "" };
   const dirty = Object.keys(templates).filter((e) => templates[e].subject !== saved[e]?.subject
-    || templates[e].body !== saved[e]?.body || (templates[e].cc || "") !== (saved[e]?.cc || ""));
+    || templates[e].body !== saved[e]?.body || (templates[e].cc || "") !== (saved[e]?.cc || "")
+    || (templates[e].name || "") !== (saved[e]?.name || ""));
   const setTpl = (t: Tpl) => setTemplates((all) => ({ ...all, [event]: t }));
+  const customs = Object.keys(templates).filter((k) => templates[k].custom);
+  const label = (k: string) => templates[k]?.custom ? (templates[k].name || "Custom email") : (eventLabel[k] || k);
+  const pick = (k: string) => { setEvent(k); setConfirmDelete(false); };
+
+  async function createCustom() {
+    setErr(null); setMsg("");
+    try {
+      const r = await api.post<{ key: string; templates: Record<string, Tpl> }>("/api/email/templates/custom",
+        { name: `Custom email ${customs.length + 1}` });
+      setTemplates((all) => ({ ...all, [r.key]: r.templates[r.key] })); setSaved((all) => ({ ...all, [r.key]: r.templates[r.key] }));
+      pick(r.key);
+      setMsg("New custom email created. Name it, write it, then save. Send it from Final Round > Submissions & links.");
+    } catch (e) { setErr((e as Error).message); }
+  }
+  async function deleteCustom() {
+    setErr(null); setMsg("");
+    try {
+      await api.post(`/api/email/templates/${event}/delete`);
+      const name = label(event);
+      const drop = (all: Record<string, Tpl>) => { const n = { ...all }; delete n[event]; return n; };
+      setTemplates(drop); setSaved(drop); pick("SHORTLISTED");
+      setMsg(`Deleted "${name}". Emails already queued from it keep their text.`);
+    } catch (e) { setErr((e as Error).message); }
+  }
 
   function insert(key: string) {
     const token = `{{${key}}}`;
@@ -57,7 +83,7 @@ export function EmailTemplateEditor({ events, eventLabel, catalog }: {
     setErr(null); setMsg("");
     const t = await api.post<Record<string, Tpl>>(`/api/email/templates/${event}/reset`);
     setTemplates((all) => ({ ...all, [event]: t[event] })); setSaved((all) => ({ ...all, [event]: t[event] }));
-    setMsg(`${eventLabel[event] || event} template reset to the default.`);
+    setMsg(`${label(event)} template reset to the default.`);
   }
 
   return (
@@ -65,12 +91,25 @@ export function EmailTemplateEditor({ events, eventLabel, catalog }: {
       <div className="flex flex-wrap gap-2 justify-between items-center">
         <div className="font-semibold">Email templates</div>
         <div className="flex flex-wrap gap-1">{events.map((e) => (
-          <button key={e} className={`tab ${event === e ? "tab-active" : ""}`} onClick={() => setEvent(e)}>
-            {eventLabel[e] || e}{dirty.includes(e) && <span className="text-amber-600" title="Unsaved changes"> •</span>}
+          <button key={e} className={`tab ${event === e ? "tab-active" : ""}`} onClick={() => pick(e)}>
+            {label(e)}{dirty.includes(e) && <span className="text-amber-600" title="Unsaved changes"> •</span>}
           </button>))}</div>
+      </div>
+      <div className="flex flex-wrap gap-1 items-center border-t border-slate-100 pt-2">
+        <span className="text-xs text-muted mr-1" title="Emails you write yourself and send to final-round participants">Custom emails:</span>
+        {customs.map((k) => (
+          <button key={k} className={`tab ${event === k ? "tab-active" : ""}`} onClick={() => pick(k)}>
+            {label(k)}{dirty.includes(k) && <span className="text-amber-600" title="Unsaved changes"> •</span>}
+          </button>))}
+        {!customs.length && <span className="text-xs text-muted">none yet</span>}
+        <button className="btn-ghost !text-xs" onClick={createCustom}>+ New custom email</button>
       </div>
       <div className="grid lg:grid-cols-2 gap-4 items-start">
         <div className="space-y-3 min-w-0">
+          {tpl.custom && <div><label className="label">Name (only you see it)</label>
+            <input className="input" value={tpl.name || ""} maxLength={120} placeholder="e.g. Demo day schedule"
+              onChange={(e) => setTpl({ ...tpl, name: e.target.value })} />
+            <div className="text-xs text-muted mt-1">Send it from Final Round &gt; Submissions &amp; links &gt; ✉ Custom email.</div></div>}
           <div><label className="label">Subject</label>
             <input ref={subjectRef} className="input" value={tpl.subject} onFocus={() => { lastFocus.current = "subject"; }}
               onChange={(e) => setTpl({ ...tpl, subject: e.target.value })} /></div>
@@ -85,8 +124,14 @@ export function EmailTemplateEditor({ events, eventLabel, catalog }: {
         <PreviewPane event={event} tpl={tpl} />
       </div>
       <div className="flex flex-wrap justify-end items-center gap-2">
-        {dirty.length > 0 && <span className="text-xs text-amber-700 mr-auto">Unsaved changes: {dirty.map((e) => eventLabel[e] || e).join(", ")}</span>}
-        <button className="btn-ghost" onClick={reset}>Reset to default</button>
+        {dirty.length > 0 && <span className="text-xs text-amber-700 mr-auto">Unsaved changes: {dirty.map(label).join(", ")}</span>}
+        {tpl.custom
+          ? (confirmDelete
+            ? <><span className="text-xs text-rose-700">Delete "{label(event)}"? Queued emails keep their text.</span>
+              <button className="btn-ghost" onClick={() => setConfirmDelete(false)}>Keep</button>
+              <button className="btn-ghost !text-rose-700" onClick={deleteCustom}>Delete</button></>
+            : <button className="btn-ghost !text-rose-700" onClick={() => setConfirmDelete(true)}>Delete this custom email</button>)
+          : <button className="btn-ghost" onClick={reset}>Reset to default</button>}
         <button className="btn-primary" disabled={!dirty.length} onClick={save}>Save templates</button>
       </div>
       <ErrorNote error={err} />{msg && <div className="text-sm text-emerald-700">{msg}</div>}
@@ -134,7 +179,7 @@ function FieldPicker({ catalog, onPick }: { catalog: PlaceholderGroup[]; onPick:
   );
 }
 
-function PreviewPane({ event, tpl }: { event: string; tpl: Tpl }) {
+export function PreviewPane({ event, tpl }: { event: string; tpl: Tpl }) {
   const [ideaId, setIdeaId] = useState<number | null>(null);
   const [q, setQ] = useState("");
   const [options, setOptions] = useState<IdeaPick[]>([]);

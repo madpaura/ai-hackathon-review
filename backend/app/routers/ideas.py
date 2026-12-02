@@ -105,7 +105,7 @@ def idea_detail(idea_id: int, db: Session = Depends(get_db), user: User = Depend
                       for a in assignments_by_idea(db, 1).get(idea.id, []) if a.user],
         "submitter_email_resolved": "" if blind else notify.resolve_recipient(idea, notify.get_config(db)),
         "notifications": [] if blind else [
-            {"id": n.id, "event": n.event, "status": n.status, "to_email": n.to_email, "error": n.error,
+            {"id": n.id, "event": n.event, "label": notify.template_label(db, n.event), "status": n.status, "to_email": n.to_email, "error": n.error,
              "created_at": n.created_at.isoformat(), "sent_at": n.sent_at.isoformat() if n.sent_at else None}
             for n in db.scalars(select(Notification).where(Notification.idea_id == idea.id)
                                 .order_by(Notification.id.desc()))],

@@ -121,7 +121,7 @@ export default function Outbox() {
               <tr key={n.id} className="border-b border-line align-top hover:bg-slate-50">
                 <td className="p-3"><input type="checkbox" checked={sel.has(n.id)} onChange={() => toggle(n.id)} /></td>
                 <td className="py-3 pr-3"><Link className="text-brand-700 font-medium" to={`/ideas/${n.idea_id}`}>{n.title}</Link><div className="text-xs text-muted">{n.project_id} · {n.submitter}</div></td>
-                <td className={`py-3 font-semibold text-xs ${EVENT_STYLE[n.event] || ""}`}>{n.event.replaceAll("_", " ")}</td>
+                <td className={`py-3 font-semibold text-xs ${EVENT_STYLE[n.event] || ""}`}>{n.event.startsWith("CUSTOM_") ? <span className="text-indigo-700">{n.label || "Custom"}</span> : n.event.replaceAll("_", " ")}</td>
                 <td className="py-3 pr-3">{n.to_email || <span className="text-amber-700">no address</span>}{n.cc && <div className="text-xs text-muted">cc {n.cc}</div>}</td>
                 <td className="py-3 pr-3 max-w-xs truncate" title={n.subject}>{n.subject}</td>
                 <td className="py-3"><span className={`chip ${STATUS_STYLE[n.status] || ""}`}>{n.status.replace("_", " ")}</span>
@@ -138,7 +138,7 @@ export default function Outbox() {
         </table>
       </div>
 
-      <Modal open={!!edit} onClose={() => setEdit(null)} title={edit ? `${edit.event.replaceAll("_", " ")} · ${edit.project_id}` : ""} wide>
+      <Modal open={!!edit} onClose={() => setEdit(null)} title={edit ? `${edit.event.startsWith("CUSTOM_") ? (edit.label || "Custom email") : edit.event.replaceAll("_", " ")} · ${edit.project_id}` : ""} wide>
         {edit && (() => {
           const editable = ["pending", "needs_address", "failed"].includes(edit.status);
           return (

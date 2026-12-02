@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { api } from "../api";
 import { canReview, isAdmin, useAuth } from "../auth";
+import { CustomEmailDialog } from "../components/CustomEmailDialog";
 import { ErrorNote, JobProgress, Modal, ScoreBar, StatusBadge, fmtDate, useJob } from "../components/ui";
 import type { Criterion, IdeaRow } from "../types";
 
@@ -218,6 +219,8 @@ function Submissions({ onChange }: { onChange: () => void }) {
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const [copied, setCopied] = useState<number | null>(null);
+  const [mailOpen, setMailOpen] = useState(false);
+  const { user } = useAuth();
   const load = useCallback(() => api.get<NonNullable<typeof data>>("/api/final-round/links").then(setData).catch((e) => setErr(e.message)), []);
   useEffect(() => { load(); }, [load]);
   if (!data) return null;
@@ -250,7 +253,11 @@ function Submissions({ onChange }: { onChange: () => void }) {
         <button className="btn-ghost" disabled={!sel.size} onClick={() => act("/api/final-round/links/activate", { ids, active: false }, (r) => `Deactivated ${r.updated} link(s).`)}>Deactivate</button>
         <button className="btn-ghost" disabled={!sel.size} title="Queue a 'your submission link' email for each selected team (review in Email Outbox)"
           onClick={() => act("/api/final-round/invite", { ids }, (r) => `${r.queued} email(s) ${r.auto_send_job ? "being sent" : "queued in the Email Outbox"}${r.need_address ? `; ${r.need_address} need an address` : ""}.`)}>✉ Email submission links</button>
+        {isAdmin(user) && <button className="btn-ghost" title="Send an email you wrote (Admin > Email templates > Custom emails) to selected or all final participants"
+          onClick={() => setMailOpen(true)}>✉ Custom email…</button>}
       </div>
+      {mailOpen && <CustomEmailDialog selected={ids} onClose={() => setMailOpen(false)}
+        onDone={(m) => { setMailOpen(false); setErr(null); setMsg(m); }} />}
       <ErrorNote error={err} />{msg && <div className="text-sm text-emerald-700 break-all">{msg}</div>}
       <div className="card overflow-x-auto">
         <table className="w-full text-sm">

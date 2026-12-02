@@ -49,7 +49,7 @@ export interface IdeaDetail extends IdeaRow {
   allowed_transitions: string[]; criteria: Record<string, Criterion[]>; blind: boolean;
   submitter_email_resolved: string;
   external: ExternalOnIdea[];
-  notifications: { id: number; event: string; status: string; to_email: string; error: string; created_at: string; sent_at: string | null }[];
+  notifications: { id: number; event: string; label?: string; status: string; to_email: string; error: string; created_at: string; sent_at: string | null }[];
 }
 
 export interface ExternalOnIdea {
@@ -58,7 +58,7 @@ export interface ExternalOnIdea {
 }
 
 export interface Notification {
-  id: number; idea_id: number; project_id: string; title: string; submitter: string; event: string; to_email: string; cc: string;
+  id: number; idea_id: number; project_id: string; title: string; submitter: string; event: string; label?: string; to_email: string; cc: string;
   subject: string; body: string; status: string; error: string; attempts: number; created_by: string; sent_by: string;
   created_at: string; sent_at: string | null;
 }

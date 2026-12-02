@@ -234,7 +234,7 @@ function Overview({ d }: { d: Detail }) {
           <div className="card p-5"><div className="label">Emails to submitter</div>
             {d.notifications.map((n) => (
               <div key={n.id} className="text-sm py-1 border-b border-line last:border-0 flex justify-between gap-2">
-                <span>{n.event.replaceAll("_", " ").toLowerCase()} → {n.to_email || "no address"}</span>
+                <span>{(n.label || n.event.replaceAll("_", " ")).toLowerCase()} → {n.to_email || "no address"}</span>
                 <span className={n.status === "sent" ? "text-emerald-700" : n.status === "cancelled" ? "text-muted" : n.status === "pending" ? "text-sky-700" : "text-rose-700"} title={n.error}>{n.status.replace("_", " ")}</span>
               </div>))}
             <Link to="/outbox" className="text-xs text-brand-700 underline">Open Outbox</Link>

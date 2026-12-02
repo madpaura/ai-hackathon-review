@@ -151,3 +151,51 @@ def test_template_cc_from_fields_and_typed(client, admin_headers, ideas):
             i = db.get(Idea, idea["id"])
             i.team_members, i.submitter_email = old
             db.commit()
+
+
+def test_custom_email_to_final_participants(client, admin_headers, ideas):
+    H = admin_headers
+    R = {"Authorization": "Bearer " + client.post("/api/auth/login", data={"username": "tpl_rev", "password": "secret123"})
+         .json()["access_token"]}
+    assert client.post("/api/email/templates/custom", json={"name": "x"}, headers=R).status_code == 403
+    r = client.post("/api/email/templates/custom", json={"name": "Demo day"}, headers=H).json()
+    key = r["key"]
+    assert key.startswith("CUSTOM_") and r["templates"][key]["custom"] and r["templates"][key]["name"] == "Demo day"
+    client.put("/api/email/templates", json={key: {"name": "Demo day", "subject": "Demo day for {{title}}",
+                                                   "body": "Hi {{first_name}}, link: {{submission_link}}", "cc": "jury@x.io"}},
+               headers=H)
+    assert client.get("/api/email/templates", headers=H).json()[key]["subject"] == "Demo day for {{title}}"
+
+    from app.db import SessionLocal
+    from app.models import Idea
+    from app.state import PHASE2_STATES
+    rows = client.get("/api/ideas", headers=H).json()
+    finalist = next((i for i in rows if i["status"] in PHASE2_STATES), None)
+    if not finalist:  # this file run on its own: make one idea a finalist
+        finalist = rows[-1]
+        with SessionLocal() as db:
+            db.get(Idea, finalist["id"]).status = "SHORTLISTED"
+            db.commit()
+    other = next(i for i in rows if i["status"] not in PHASE2_STATES and i["id"] != finalist["id"])
+
+    people = client.get(f"/api/email/custom/recipients?template={key}", headers=H).json()
+    assert finalist["id"] in {p["id"] for p in people} and other["id"] not in {p["id"] for p in people}
+    pv = client.post("/api/email/preview", json={"event": key, "idea_id": finalist["id"]}, headers=H).json()
+    assert pv["subject"].startswith("Demo day for") and "/submit/" in pv["body"] and "jury@x.io" in pv["cc"]
+
+    q = client.post("/api/email/custom/queue", json={"template": key, "idea_ids": [finalist["id"], other["id"]]}, headers=H).json()
+    assert q["queued"] == 1 and q["not_final"] == 1
+    again = client.post("/api/email/custom/queue", json={"template": key, "idea_ids": [finalist["id"]]}, headers=H).json()
+    assert again["queued"] == 0 and again["skipped_repeats"] == 1
+    notes = [n for n in client.get(f"/api/notifications?idea_id={finalist['id']}", headers=H).json() if n["event"] == key]
+    assert len(notes) == 1 and notes[0]["label"] == "Custom: Demo day" and "/submit/" in notes[0]["body"]
+    assert "jury@x.io" in notes[0]["cc"]
+
+    # only an admin queues custom emails; deleting the template keeps queued emails
+    assert client.post("/api/email/custom/queue", json={"template": key, "idea_ids": [finalist["id"]]}, headers=R).status_code == 403
+    assert client.post("/api/email/templates/SHORTLISTED/delete", headers=H).status_code == 404
+    assert key not in client.post(f"/api/email/templates/{key}/delete", headers=H).json()
+    notes = [n for n in client.get(f"/api/notifications?idea_id={finalist['id']}", headers=H).json() if n["event"] == key]
+    assert notes[0]["label"] == "Custom email (template deleted)" and notes[0]["subject"].startswith("Demo day for")
+    assert client.post("/api/email/custom/queue", json={"template": key, "idea_ids": [finalist["id"]]}, headers=H).status_code == 404
+    client.post("/api/notifications/cancel", json={"ids": [notes[0]["id"]]}, headers=H)
