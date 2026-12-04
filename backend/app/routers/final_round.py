@@ -214,8 +214,15 @@ def preview(idea_id: int, db: Session = Depends(get_db), user: User = Depends(re
     exists = link is not None
     if link is None:  # transient, never saved
         link = SubmissionLink(idea_id=idea.id, token_hash="", active=False, access_count=0, notes="")
-    out = _view(db, link, idea, cfg)
-    out["preview"] = {"link_exists": exists, "link_active": bool(link.active), "visits": link.access_count or 0}
+    # admins see the idea's values even when teams must first enter an emailed code
+    out = _view(db, link, idea, cfg, verified=True)
+    out["verified"] = not cfg.get("require_email_code")
+    ucfg = idea_updates.get_config(db)
+    can_edit, reason = idea_updates.access_state(db, ucfg, link, idea)
+    out["preview"] = {"link_exists": exists, "link_active": bool(link.active), "visits": link.access_count or 0,
+                      "updates": {"allowed": bool(link.edit_enabled), "open": bool(ucfg["open"]), "can_edit": can_edit,
+                                  "reason": reason, "fields": len(ucfg["fields"] or [])},
+                      "code_required": bool(cfg.get("require_email_code"))}
     return out
 
 

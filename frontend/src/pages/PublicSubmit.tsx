@@ -19,7 +19,8 @@ interface View {
   artifacts: Record<string, Art | null>; repo_url: string; video_url: string; notes: string; submitted_at: string | null;
   locked: boolean; lock_after_submit: boolean; confirm_email: boolean;
   code_required: boolean; verified: boolean; email_hint: string; code_minutes: number; confirmation_to?: string;
-  preview?: { link_exists: boolean; link_active: boolean; visits: number };
+  preview?: { link_exists: boolean; link_active: boolean; visits: number; code_required?: boolean;
+    updates?: { allowed: boolean; open: boolean; can_edit: boolean; reason: string; fields: number } };
   updates: Updates | null; changed?: string[];
 }
 
@@ -376,6 +377,14 @@ function PreviewBanner({ v }: { v: View }) {
     <div className="rounded-lg border-2 border-dashed border-brand-500 bg-brand-50 px-4 py-3 text-sm space-y-1">
       <div className="font-semibold text-brand-700">Admin preview: this is what team {v.idea.project_id} sees. Buttons are disabled here.</div>
       <div className={v.can_upload ? "text-emerald-700" : "text-amber-800"}><b>For the team:</b> {why}</div>
+      {p.updates && <div className={p.updates.can_edit ? "text-emerald-700" : "text-amber-800"}><b>Idea updates:</b>{" "}
+        {p.updates.can_edit ? `OPEN for this team (${p.updates.fields} field${p.updates.fields === 1 ? "" : "s"} can be changed).`
+          : !p.updates.allowed ? "not allowed for this team, so the page has no \"Your idea\" tab. Select the team in Final Round → Submissions & links and click ✎ Allow idea updates."
+          : !p.updates.open ? "allowed for this team, but updates are closed. Click Open updates in Admin → Final Round → Idea updates."
+          : p.updates.reason === "deadline_passed" ? "the update deadline has passed (Admin → Final Round → Idea updates)."
+          : p.updates.reason === "no_fields" ? "no fields are chosen yet (Admin → Final Round → Idea updates → Fields teams can change)."
+          : "closed for this idea."}</div>}
+      {p.code_required && <div className="text-xs text-muted">Email codes are on: the team sees their idea's details after entering the emailed code; you see them here straight away.</div>}
       <div className="text-xs text-muted">Link {p.link_exists ? (p.link_active ? "active" : "created, not activated") : "not created yet (Copy link creates it)"} · team visits: {p.visits}.
         {" "}Open the portal in Admin → Final round and activate links in Final Round → Submissions &amp; links.</div>
     </div>

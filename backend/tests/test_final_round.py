@@ -140,7 +140,8 @@ def test_admin_preview_is_read_only(client, admin_headers):
     client.post(f"/api/ideas/{idea['id']}/transition", json={"to": "SHORTLISTED", "reason": "ok"}, headers=H)
 
     p = client.get(f"/api/final-round/preview/{idea['id']}", headers=H).json()
-    assert p["preview"] == {"link_exists": False, "link_active": False, "visits": 0}
+    assert {k: p["preview"][k] for k in ("link_exists", "link_active", "visits")} == {"link_exists": False, "link_active": False, "visits": 0}
+    assert p["preview"]["updates"]["allowed"] is False  # and it says idea updates are not allowed for this team
     assert p["idea"]["project_id"] == idea["project_id"] and p["guidelines_md"] and p["can_upload"] is False
     # previewing never creates a link
     row = next(x for x in client.get("/api/final-round/links", headers=H).json()["links"] if x["idea_id"] == idea["id"])

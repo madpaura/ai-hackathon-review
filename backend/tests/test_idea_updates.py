@@ -101,6 +101,9 @@ def test_updates_need_the_email_code_when_on(client, admin_headers, monkeypatch)
         u = client.get(P).json()["updates"]
         assert u["values_hidden"] and all(f["value"] == "" for f in u["fields"])  # a forwarded link shows nothing
         assert client.post(f"{P}/idea", json={"values": {"team_name": "New name"}}).status_code == 401
+        # the admin preview shows the values (and says why the team may not see them yet)
+        pv = client.get(f"/api/final-round/preview/{idea['id']}", headers=H).json()
+        assert not pv["updates"]["values_hidden"] and pv["preview"]["code_required"] and pv["preview"]["updates"]["can_edit"]
         # a code can be asked for while only updates are open (uploads closed)
         assert client.post(f"{P}/code").status_code == 200 and "idea details" in sent[-1]
         code = sent[-1].split("## ")[1][:6]
