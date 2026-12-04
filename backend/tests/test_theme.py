@@ -71,6 +71,8 @@ def test_theme_builder_and_themed_email(client, admin_headers):
             html = msg.get_body(("html",)).get_content()
             # email-safe: table layout, inline styles, web-safe font, images embedded by cid
             assert 'role="presentation"' in html and "max-width:600px" in html and "Georgia" in html
+            # by default only the poster-wide card is coloured, not the whole width of the mail app
+            assert 'bgcolor="#eef2ff"' not in html and 'bgcolor="#ffffff"' in html
             assert "AI Hackathon &lt;2026&gt;" in html and "<2026>" not in html  # theme text is escaped
             assert html.count("cid:poster-") == 1 and html.count("cid:logo-") == 1 and "data:" not in html
             imgs = [p for p in msg.walk() if p.get_content_maintype() == "image"]
@@ -83,6 +85,17 @@ def test_theme_builder_and_themed_email(client, admin_headers):
             assert msg.get_body(("plain",)).get_content().startswith("Hi Asha")  # plain text part unchanged
             # previews in the app show the same email with images inline
             assert "data:image/jpeg;base64," in notify.html_body(BODY, db)
+
+        client.put("/api/theme", json={"email_width": 680}, headers=H)
+        with SessionLocal() as db:
+            wide = notify._message(cfg, "a@example.com", "", "Hi", BODY, db).get_body(("html",)).get_content()
+            assert "max-width:680px" in wide and 'width="680"' in wide and "max-width:600px" not in wide
+        assert client.put("/api/theme", json={"email_width": 2000}, headers=H).json()["theme"]["email_width"] == 760
+        client.put("/api/theme", json={"email_width": 600}, headers=H)
+        client.put("/api/theme", json={"email_full_bg": True}, headers=H)
+        with SessionLocal() as db:
+            assert 'bgcolor="#eef2ff"' in notify._message(cfg, "a@example.com", "", "Hi", BODY, db).get_body(("html",)).get_content()
+        client.put("/api/theme", json={"email_full_bg": False}, headers=H)
 
         # the teams' pages get the theme and its images, without any settings that are not for them
         pub = client.get("/api/public/theme").json()

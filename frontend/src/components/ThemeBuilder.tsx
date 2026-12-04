@@ -6,7 +6,7 @@ import { ErrorNote } from "./ui";
 
 interface Theme {
   enabled: boolean; name: string; tagline: string; show_poster: boolean; show_band: boolean; poster_alt: string;
-  font: string; radius: number; button_links: boolean; footer_md: string;
+  font: string; radius: number; button_links: boolean; email_full_bg: boolean; email_width: number; footer_md: string;
   primary: string; header_text: string; accent: string; background: string; surface: string; text: string; heading: string; link: string;
 }
 interface ImgMeta { mime: string; w: number; h: number; size: number; hash: string }
@@ -17,7 +17,7 @@ interface Resp {
 type ColorKey = "primary" | "header_text" | "accent" | "background" | "surface" | "text" | "heading" | "link";
 const COLOR_FIELDS: [ColorKey, string, string][] = [
   ["primary", "Main colour", "Header band and buttons"], ["header_text", "On main colour", "Text on the header band and buttons"],
-  ["accent", "Accent", "The thin bar under the header, quote marks"], ["background", "Background", "Around the email card and page"],
+  ["accent", "Accent", "The thin bar under the header, quote marks"], ["background", "Background", "Around the team page (and the email, if filled)"],
   ["surface", "Card", "Behind the text"], ["text", "Text", "Body text"], ["heading", "Headings", "Titles in the message"], ["link", "Links", "Links in the text"],
 ];
 const HEX = /^#[0-9a-f]{6}$/i;
@@ -126,7 +126,7 @@ export function ThemeBuilder({ eventLabel }: { eventLabel: Record<string, string
               <label className="flex items-center gap-2"><input type="checkbox" checked={t.show_poster} onChange={(e) => set({ show_poster: e.target.checked })} /> Show the poster</label>
               <label className="flex items-center gap-2"><input type="checkbox" checked={t.show_band} onChange={(e) => set({ show_band: e.target.checked })} /> Show the name band (with logo)</label>
             </div>
-            <ImagePick kind="poster" label="Poster" hint="Shown across the top, 600 px wide in emails. A wide image (about 3:1, e.g. 1200 × 400) works best. Resized and compressed for you."
+            <ImagePick kind="poster" label="Poster" hint="Shown across the top of every email, at the email width. A wide image (about 3:1, e.g. 1200 × 400) works best. Resized and compressed for you."
               meta={r.images.poster} url={urls.poster} busy={busy === "poster"} onPick={(f) => upload("poster", f)} onRemove={() => removeImage("poster")} />
             {r.images.poster && <div><label className="label">Poster text for readers whose images are off</label>
               <input className="input" value={t.poster_alt} placeholder={t.name || r.hackathon_name} onChange={(e) => set({ poster_alt: e.target.value })} /></div>}
@@ -152,6 +152,11 @@ export function ThemeBuilder({ eventLabel }: { eventLabel: Record<string, string
             </div>
             <label className="flex gap-2 items-start text-sm"><input type="checkbox" className="mt-1" checked={t.button_links} onChange={(e) => set({ button_links: e.target.checked })} />
               <span>Show a link alone on its line as a button<br /><span className="text-xs text-muted">e.g. the submission link. The address is still shown under the button, to copy.</span></span></label>
+            <div><label className="label">Email width: {t.email_width}px{t.email_width === 600 ? " (classic)" : t.email_width <= 680 ? "" : " (wide)"}</label>
+              <input type="range" min={560} max={760} step={10} value={t.email_width} className="w-full" onChange={(e) => set({ email_width: Number(e.target.value) })} />
+              <p className="text-xs text-muted">600 px fits every mail app. Up to about 680 px still fits Outlook's reading pane; wider emails may scroll sideways there. Phones shrink the email to fit either way.</p></div>
+            <label className="flex gap-2 items-start text-sm"><input type="checkbox" className="mt-1" checked={t.email_full_bg} onChange={(e) => set({ email_full_bg: e.target.checked })} />
+              <span>Fill the whole email width with the background colour<br /><span className="text-xs text-muted">Off: the email is just the poster-wide card, centred on the reader's own mail background.</span></span></label>
             <div><label className="label">Footer (Markdown)</label>
               <textarea className="input" rows={3} value={t.footer_md} placeholder={"Organised by the AI Office · [Hackathon site](https://…)\nQuestions? hackathon@yourcompany.com"} onChange={(e) => set({ footer_md: e.target.value })} /></div>
           </Section>
@@ -195,7 +200,7 @@ export function ThemeBuilder({ eventLabel }: { eventLabel: Record<string, string
                   <div className="flex justify-end"><button className="btn-primary" type="button">Save changes</button></div></div>
               </ThemedPage>
             </div>)}
-          <p className="text-[11px] text-muted">Emails use a 600 px table layout with inline styles and solid colours, so they look right in Outlook, Gmail and phone mail apps. The poster and logo travel inside each email, so they show without "download images".</p>
+          <p className="text-[11px] text-muted">Emails use a {t.email_width} px table layout with inline styles and solid colours, so they look right in Outlook, Gmail and phone mail apps. The poster and logo travel inside each email, so they show without "download images".</p>
         </div>
       </div>
     </div>

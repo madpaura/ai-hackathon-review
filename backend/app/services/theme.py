@@ -1,6 +1,6 @@
 """Event theme: colours, font, poster and logo, applied to every email and to the teams' pages.
 
-Emails are built the way mail clients need them: a 600 px table layout, inline styles, solid colours (no
+Emails are built the way mail clients need them: a table layout 600 px wide by default (adjustable), inline styles, solid colours (no
 gradients or background images, which Outlook drops), web-safe fonts, and images embedded in the message
 (cid:) so they show without "load remote images". A link alone on a line becomes a button that also works
 in Outlook. Images are resized and compressed on upload and kept in the database, so backups carry them.
@@ -54,10 +54,12 @@ DEFAULT: dict = {
     "poster_alt": "",      # text shown when images are blocked
     "font": "segoe", "radius": 8,
     "button_links": True,  # a link alone on a line becomes a button
+    "email_full_bg": False,  # fill the whole email width with the background colour (off: just the card)
+    "email_width": 600,      # card width in px: 600 is the classic safe width; up to ~680 still fits Outlook's reading pane
     "footer_md": "",
     **{k: v for k, v in PRESETS["indigo"].items() if k != "label"},
 }
-IMAGES = {"poster": {"max_w": 1200, "max_h": 1600, "label": "Poster"},   # shown 600 px wide (sharp on retina)
+IMAGES = {"poster": {"max_w": 1200, "max_h": 1600, "label": "Poster"},   # shown at the email width (sharp on retina)
           "logo": {"max_w": 480, "max_h": 240, "label": "Logo"}}         # shown up to 160 x 80
 MAX_UPLOAD = 8 * 1024 * 1024
 HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
@@ -84,11 +86,12 @@ def clean(data: dict, base: dict | None = None) -> dict:
         raise HTTPException(400, "Unknown font")
     try:
         t["radius"] = max(0, min(24, int(t["radius"])))
+        t["email_width"] = max(560, min(760, int(t["email_width"])))
     except (TypeError, ValueError) as e:
-        raise HTTPException(400, "Corner radius must be a number") from e
+        raise HTTPException(400, "Corner radius and email width must be numbers") from e
     for k, n in (("name", 120), ("tagline", 200), ("poster_alt", 200), ("footer_md", 3000)):
         t[k] = str(t.get(k) or "").strip()[:n]
-    for k in ("enabled", "show_poster", "show_band", "button_links"):
+    for k in ("enabled", "show_poster", "show_band", "button_links", "email_full_bg"):
         t[k] = bool(t[k])
     return t
 
@@ -290,12 +293,13 @@ def render(db: Session | None, body: str, t: dict | None = None, inline_images: 
 
     name = html.escape(t["name"] or hackathon_name or "")
     r = t["radius"]
+    ew = int(t.get("email_width") or 600)
     rows = []
     poster = img_src("poster") if t["show_poster"] else None
     if poster:
         alt = html.escape(t["poster_alt"] or t["name"] or hackathon_name or "Event poster")
-        rows.append(f'<tr><td style="padding:0;line-height:0;font-size:0"><img src="{poster}" width="600" alt="{alt}" '
-                    f'style="display:block;width:100%;max-width:600px;height:auto;border:0;outline:none;'
+        rows.append(f'<tr><td style="padding:0;line-height:0;font-size:0"><img src="{poster}" width="{ew}" alt="{alt}" '
+                    f'style="display:block;width:100%;max-width:{ew}px;height:auto;border:0;outline:none;'
                     f'border-radius:{r}px {r}px 0 0"></td></tr>')
     if t["show_band"] and (name or t["tagline"]):
         logo = img_src("logo")
@@ -315,11 +319,18 @@ def render(db: Session | None, body: str, t: dict | None = None, inline_images: 
         foot = email_md.inner_html(t["footer_md"], {**_styles(t), "p": "margin:0 0 6px", "a": f"color:{t['link']}"})
         rows.append(f'<tr><td style="padding:14px 28px 20px;border-top:1px solid {_mix(t["primary"], "#ffffff", 0.8)};'
                     f'font-family:{font};font-size:12px;line-height:1.5;color:#64748b">{foot}</td></tr>')
-    out = (f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="{t["background"]}" '
-           f'style="background:{t["background"]};width:100%"><tr><td align="center" style="padding:24px 10px">'
-           f'<!--[if mso]><table role="presentation" width="600" cellpadding="0" cellspacing="0" border="0"><tr><td><![endif]-->'
+    # By default only the card is coloured: the mail app's own background shows around it, so the email
+    # is as wide as the poster. With email_full_bg the background colour fills the whole width.
+    full = t.get("email_full_bg")
+    outer_bg = f' bgcolor="{t["background"]}"' if full else ""
+    outer_style = f"background:{t['background']};width:100%" if full else "width:100%"
+    pad = "24px 10px" if full else "12px 0"
+    edge = "" if full else f"border:1px solid {_mix(t['primary'], '#ffffff', 0.82)};"
+    out = (f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"{outer_bg} '
+           f'style="{outer_style}"><tr><td align="center" style="padding:{pad}">'
+           f'<!--[if mso]><table role="presentation" width="{ew}" cellpadding="0" cellspacing="0" border="0"><tr><td><![endif]-->'
            f'<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="{t["surface"]}" '
-           f'style="width:100%;max-width:600px;background:{t["surface"]};border-radius:{r}px;border-collapse:separate;'
+           f'style="width:100%;max-width:{ew}px;background:{t["surface"]};border-radius:{r}px;border-collapse:separate;{edge}'
            f'box-shadow:0 1px 3px rgba(15,23,42,0.08)">{"".join(rows)}</table>'
            f'<!--[if mso]></td></tr></table><![endif]--></td></tr></table>')
     return out, related
