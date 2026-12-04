@@ -502,6 +502,11 @@ def placeholder_catalog(db: Session) -> list[dict]:
     for name, internal, items in IDEA_GROUPS:
         groups.append({"group": name, "internal": internal, "items": [{"key": k, "label": d} for k, d in items]})
         seen |= {k for k, _ in items}
+    from . import fields
+    added = [{"key": f.data_key, "label": f.label} for f in fields.all_defs(db) if not f.builtin]
+    if added:
+        groups.append({"group": "Entry form (added questions)", "internal": False, "items": added})
+        seen |= {a["key"] for a in added}
     scores = []
     for phase, prefix, tag in ((1, "score_", "Shortlist"), (2, "p2_", "Final")):
         for c in P.criteria(db, phase):
@@ -563,6 +568,8 @@ def idea_values(db: Session, idea: Idea, keys: set[str]) -> dict[str, str]:
             out[k] = _fmt(v.get("score") if isinstance(v, dict) else v)
         elif k.startswith("ref_"):
             out[k] = str((idea.ref_data or {}).get(k[4:]) or "")
+        elif k.startswith("f_"):
+            out[k] = str((idea.answers or {}).get(k[2:]) or "")
         elif k.startswith("col_"):
             extra = (idea.raw_json or {}).get("extra_columns") or {}
             out[k] = next((str(v).strip() for h, v in extra.items() if _col_key(h) == k), "")

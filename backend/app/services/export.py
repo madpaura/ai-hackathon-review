@@ -10,8 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..models import Idea, Notification, Review, User
-from . import panel, prompts, reference
-from .ingest import FIELDS
+from . import fields, panel, prompts, reference
 
 ADDED = [
     ("title", "AI Title"), ("status", "Status"), ("final_decision", "Phase 1 Decision"),
@@ -34,6 +33,8 @@ def build_xlsx(db: Session, user: User) -> bytes:
     crits1, crits2 = prompts.criteria(db, 1), prompts.criteria(db, 2)
     stats = panel.panel_stats(db, 1)
     refs = reference.visible_fields(db, user)
+    spec = fields.import_fields(db)
+    form = {f.key: f for f in fields.active(db)}
     ideas = list(db.scalars(select(Idea).order_by(Idea.rank_overall.is_(None), Idea.rank_overall, Idea.id)))
     rows = []
     latest = {}
@@ -42,7 +43,7 @@ def build_xlsx(db: Session, user: User) -> bytes:
     for i in ideas:
         r = idea_row(i, stats.get(i.id, {}), blind=False, refs=refs)
         r["email_status"] = latest.get(i.id, "")
-        out = {label: r.get(f) for f, (label, _) in FIELDS.items()}
+        out = {label: r.get(form[f].data_key if f in form else f) for f, (label, _) in spec.items()}
         for f in refs:  # reference data exactly as imported
             out[f"{f.label} (reference)"] = (i.ref_data or {}).get(f.key)
         for f, label in ADDED:
@@ -62,7 +63,7 @@ def build_xlsx(db: Session, user: User) -> bytes:
     with pd.ExcelWriter(buf, engine="openpyxl") as xw:
         pd.DataFrame(rows).to_excel(xw, sheet_name="Ideas", index=False)
         pd.DataFrame(rev_rows).to_excel(xw, sheet_name="Reviews", index=False)
-        n_sub = len(FIELDS) + len(refs)
+        n_sub = len(spec) + len(refs)
         for ws in xw.book.worksheets:
             ws.freeze_panes = "B2"
             for idx, cell in enumerate(ws[1], 1):

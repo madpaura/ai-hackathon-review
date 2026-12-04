@@ -43,6 +43,7 @@ export interface IdeaDetail extends IdeaRow {
   red_flags_list: string[]; questions: string[]; claims_unsupported: string[]; ai_model: string;
   similar: { id: number; project_id: string; title: string; similarity: number; status: string; ai_score: number | null }[];
   attachments: AttachmentSummary[]; extra_columns: Record<string, string>; reference: ReferenceValue[];
+  form: { key: string; data_key: string; label: string; kind: string; role: string; value: string; hidden: boolean }[];
   p2_scores: Record<string, CritScore>; p2_summary: string; p2_strengths: string[]; p2_weaknesses: string[];
   p2_promise_check: { promise: string; status: string; evidence: string }[]; p2_risks: string[];
   code_profile: Record<string, unknown>; verdict_reason: string; final_submitted_at: string | null;

@@ -7,6 +7,7 @@ import { canReview, useAuth } from "../auth";
 import { AuthImage, ErrorNote, JobProgress, Markdown, Modal, RecBadge, RelevanceBadge, ScoreBar, Spinner, StatusBadge, TierBadge, fmtDate, useJob } from "../components/ui";
 import { Dossier } from "../components/Dossier";
 import type { AttachmentSummary, Criterion, CritScore, IdeaDetail as Detail, ImageAsset, Review } from "../types";
+import { FormAnswer } from "../components/FormFields";
 
 const TABS = ["Overview", "AI Assessment", "Wiki & Documents", "Similar", "Review", "Final Round", "Timeline", "Ask AI"] as const;
 type Tab = (typeof TABS)[number];
@@ -66,7 +67,7 @@ export default function IdeaDetail() {
               {d.conflicted && <span className="chip bg-slate-200 text-slate-700">Conflict of interest: you are on this team</span>}
             </div>
             <h1 className="text-xl font-semibold leading-snug">{d.title}</h1>
-            <p className="text-sm text-slate-600 mt-1.5 max-w-3xl">{d.ai_summary || d.problem_statement}</p>
+            <p className="text-sm text-slate-600 mt-1.5 max-w-3xl">{d.ai_summary || (d.form ?? []).find((f) => f.role === "problem")?.value || d.problem_statement}</p>
             <div className="flex flex-wrap items-center gap-2 mt-3">
               <StatusBadge status={d.status} /><TierBadge tier={d.tier} /><RecBadge rec={d.ai_recommendation} />
               {d.tags.map((t) => <span key={t} className="chip bg-brand-50 text-brand-700">#{t}</span>)}
@@ -190,6 +191,12 @@ function Field({ label, value }: { label: string; value: string }) {
   return <div><div className="label">{label}</div><div className="whitespace-pre-wrap text-sm leading-relaxed">{value}</div></div>;
 }
 
+function FormField({ f }: { f: Detail["form"][number] }) {
+  if (!f.value) return null;
+  return <div><div className="label">{f.label}</div>
+    <div className="text-sm leading-relaxed">{f.hidden ? <span className="text-muted" title="Hidden in blind review">•••</span> : <FormAnswer kind={f.kind} value={f.value} />}</div></div>;
+}
+
 function EmailField({ d }: { d: Detail }) {
   const { user } = useAuth();
   const [v, setV] = useState(d.submitter_email || "");
@@ -213,20 +220,15 @@ function Overview({ d }: { d: Detail }) {
   return (
     <div className="grid lg:grid-cols-3 gap-4">
       <div className="card p-5 lg:col-span-2 space-y-4">
-        <Field label="Problem statement" value={d.problem_statement} />
-        <Field label="Business processes & users" value={d.business_process} />
-        <Field label="Why critical now" value={d.why_now} />
-        <Field label="Impact (Accuracy / Productivity / Cost / Speed / Quality)" value={d.impact} />
-        <Field label="What exists vs what will be built" value={d.have_vs_build} />
+        {(d.form ?? []).filter((f) => f.kind === "longtext").map((f) => <FormField key={f.key} f={f} />)}
       </div>
       <div className="space-y-4">
         <div className="card p-5 space-y-3">
           <Field label="Submitter" value={`${d.employee_name}${d.employee_id && d.employee_id !== "•••" ? ` (${d.employee_id})` : ""}`} />
           {!d.blind && <EmailField d={d} />}
-          <Field label="Team / Group" value={[d.team, d.group, d.team_name].filter(Boolean).join(" · ")} />
+          <Field label="Team name" value={d.team_name} />
           <Field label="Team members" value={d.team_members} />
-          <Field label="Submitted category" value={d.category} />
-          <Field label="Submitted keywords" value={d.keywords} />
+          {(d.form ?? []).filter((f) => f.kind !== "longtext").map((f) => <FormField key={f.key} f={f} />)}
           <Field label="AI keywords" value={d.ai_keywords} />
           {d.blind && <p className="text-xs text-muted">Blind review is on: submitter identity is hidden.</p>}
         </div>

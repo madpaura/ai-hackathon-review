@@ -9,6 +9,7 @@ import { AssignModal } from "../components/AssignModal";
 import { PipelineDialog } from "../components/PipelineDialog";
 import { DeleteConfirm, deletedMessage, type DeleteResult } from "../components/DeleteConfirm";
 import { ColumnChooser, ViewManager, type ColumnPreset } from "../components/GridViews";
+import { formColumns, useFormFields } from "../components/FormFields";
 import { refColumns, useReferenceFields } from "../components/Reference";
 import { ErrorNote, JobProgress, Modal, RecBadge, ScoreBar, StatusBadge, TierBadge, useJob } from "../components/ui";
 import { applyFilters, describe, parseFilters, QUICK, type RowFilter } from "../filters";
@@ -24,9 +25,9 @@ const LOCKED = ["rank_overall", "project_id", "title"];
 const ESSENTIAL = ["status", "cluster_label", "ai_score", "tier", "ai_recommendation", "red_flags_count", "panel_avg",
   "reviews_count", "assigned_to", "my_score", "final_decision"];
 
-function presets(critKeys: string[], refKeys: string[], listRefKeys: string[]): ColumnPreset[] {
+function presets(critKeys: string[], refKeys: string[], listRefKeys: string[], formKeys: string[], listFormKeys: string[]): ColumnPreset[] {
   return [
-    { key: "essential", label: "Essential", hint: "Status, AI score, tier, recommendation, flags, panel, decision and reference data", cols: [...ESSENTIAL, ...listRefKeys.map((k) => `ref_${k}`)] },
+    { key: "essential", label: "Essential", hint: "Status, AI score, tier, recommendation, flags, panel, decision and reference data", cols: [...ESSENTIAL, ...listFormKeys, ...listRefKeys.map((k) => `ref_${k}`)] },
     { key: "ai", label: "AI deep-dive", hint: "Every AI signal incl. per-criterion scores, outliers and similarity",
       cols: ["status", "cluster_label", "ai_score", "tier", "percentile", "rank_change", "rank_in_cluster", "ai_recommendation", "ai_confidence",
         "z_score", "outlier_flag", "max_similarity", "nearest_title", "red_flags_count", "docs_ok", ...critKeys.map((k) => `score_${k}`)] },
@@ -34,7 +35,7 @@ function presets(critKeys: string[], refKeys: string[], listRefKeys: string[]): 
       cols: ["status", "ai_score", "tier", "panel_avg", "reviews_count", "assigned_to", "panel_stdev", "ai_human_gap", "votes", "my_score",
         "my_recommendation", "final_decision", "decision_reason", "email_status", "tags"] },
     { key: "submission", label: "Submission", hint: "What the team submitted",
-      cols: ["status", "employee_name", "team", "team_name", "team_members", "problem_statement", "impact", "category", "keywords", "docs_ok"] },
+      cols: ["status", "employee_name", "team_name", "team_members", ...formKeys, "docs_ok"] },
     ...(refKeys.length ? [{ key: "reference", label: "Reference data", hint: "Imported results kept as is, next to the AI and panel",
       cols: ["status", "ai_score", "panel_avg", "final_decision", ...refKeys.map((k) => `ref_${k}`)] }] : []),
     { key: "all", label: "All columns", hint: "Show everything", cols: "all" },
@@ -79,8 +80,10 @@ export default function Ideas() {
   useEffect(() => { load(); }, [load]);
   useEffect(() => { if (isAdmin(user)) api.get<{ delete_allowed: boolean }>("/api/data/status").then((r) => setCanDelete(r.delete_allowed)).catch(() => {}); }, [user]);
   const { fields: refs } = useReferenceFields();
+  const { active: formFields } = useFormFields();
   const critKeys = useMemo(() => crits.map((c) => c.key), [crits]);
-  const viewPresets = useMemo(() => presets(critKeys, refs.map((f) => f.key), refs.filter((f) => f.show_in_list).map((f) => f.key)), [critKeys, refs]);
+  const viewPresets = useMemo(() => presets(critKeys, refs.map((f) => f.key), refs.filter((f) => f.show_in_list).map((f) => f.key),
+    formFields.map((f) => f.data_key), formFields.filter((f) => f.show_in_list).map((f) => f.data_key)), [critKeys, refs, formFields]);
   const job = useJob(jobId, () => load());
 
   const base = useMemo(() => applyFilters(rows, urlFilters), [rows, urlFilters]);
@@ -147,19 +150,16 @@ export default function Ideas() {
       headerName: "Submission", children: [
         { field: "employee_name", headerName: "Submitter", initialWidth: 150 },
         { field: "submitter_email", headerName: "Email address", initialWidth: 200, initialHide: true },
-        { field: "team", initialWidth: 130 }, { field: "group", initialWidth: 130, initialHide: true }, { field: "team_name", headerName: "Team name", initialWidth: 140, initialHide: true },
+        { field: "team_name", headerName: "Team name", initialWidth: 140, initialHide: true },
         { field: "team_members", headerName: "Members", initialWidth: 180, initialHide: true },
-        { field: "problem_statement", headerName: "Problem statement", initialWidth: 320, tooltipField: "problem_statement" },
-        { field: "impact", headerName: "Impact (submitted)", initialWidth: 280, initialHide: true, tooltipField: "impact" },
-        { field: "category", headerName: "Category (submitted)", initialWidth: 150, initialHide: true },
-        { field: "keywords", headerName: "Keywords (submitted)", initialWidth: 180, initialHide: true },
+        ...formColumns<IdeaRow>(formFields),
         { field: "ai_keywords", headerName: "AI keywords", initialWidth: 220, initialHide: true },
         { field: "entry_status", headerName: "Entry status", initialWidth: 120, initialHide: true },
         { field: "ai_prompt_version", headerName: "Prompt", initialWidth: 140, initialHide: true },
       ],
     },
     ...(refs.length ? [{ headerName: "Reference data (imported)", children: refColumns<IdeaRow>(refs) }] : []),
-  ], [crits, refs]);
+  ], [crits, refs, formFields]);
 
   const defaultColDef = useMemo<ColDef>(() => ({ sortable: true, filter: true, resizable: true, floatingFilter: false }), []);
 

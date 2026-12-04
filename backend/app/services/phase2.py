@@ -14,7 +14,7 @@ from ..db import SessionLocal
 from ..llm.factory import get_llm
 from ..models import AIAssessment, Idea
 from ..state import system_advance
-from . import attachments, code_analysis, jobs, prompts
+from . import attachments, code_analysis, fields, jobs, prompts
 from .phase1 import doc_wiki, extract_attachment, sha
 
 log = logging.getLogger(__name__)
@@ -69,8 +69,8 @@ def score_single(db, idea: Idea) -> None:
     decks = [a for a in idea.attachments if a.phase == 2 and a.kind in ("ppt", "doc")]
     deck = "\n\n".join(f"### {a.filename}\n{a.wiki_md or a.extracted_md[:30_000]}" for a in decks) \
         or "_No presentation submitted._"
-    phase1 = (f"Title: {idea.title}\nSummary: {idea.ai_summary}\nClaimed impact: {idea.impact}\n"
-              f"Will build: {idea.have_vs_build}\nPhase 1 AI score: {idea.ai_score}")
+    phase1 = (f"Title: {idea.title}\nSummary: {idea.ai_summary}\nClaimed impact: {fields.by_role(idea, 'impact')}\n"
+              f"Will build: {fields.by_role(idea, 'plan')}\nPhase 1 AI score: {idea.ai_score}")
     prof_view = {k: v for k, v in prof.items() if k != "tree"}
     user = prompts.render(pv.template, rubric=prompts.rubric_text(crits), phase1=phase1, deck=deck,
                           video=_video_material(idea),

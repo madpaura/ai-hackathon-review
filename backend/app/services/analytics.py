@@ -13,14 +13,15 @@ from ..db import SessionLocal
 from ..llm.base import LLMError
 from ..llm.factory import embedding_provider, get_llm
 from ..models import Idea
-from . import jobs, prompts, taxonomy
+from . import fields, jobs, prompts, taxonomy
 
 log = logging.getLogger(__name__)
 
 
 def idea_text(idea: Idea) -> str:
-    parts = [idea.ai_title, idea.ai_summary, idea.problem_statement, idea.business_process, idea.impact,
-             idea.have_vs_build, " ".join(idea.ai_keywords or []), idea.keywords]
+    r = lambda role: fields.by_role(idea, role)  # noqa: E731
+    parts = [idea.ai_title, idea.ai_summary, r("problem"), r("users"), r("impact"), r("plan"),
+             *(v for _, v in fields.unroled_long(idea)), " ".join(idea.ai_keywords or []), r("keywords")]
     return "\n".join(p for p in parts if p)
 
 

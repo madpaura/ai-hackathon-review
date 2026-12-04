@@ -45,7 +45,7 @@ async def import_preview(file: UploadFile = File(...), db: Session = Depends(get
     path = _upload_dir() / f"{token}{suffix}"
     path.write_bytes(await file.read())
     try:
-        result = ingest.preview(path, ingest.existing_ids(db))
+        result = ingest.preview(db, path, ingest.existing_ids(db))
         df = ingest.read_table(path)
     except Exception as e:  # noqa: BLE001 — return parse errors to the UI
         path.unlink(missing_ok=True)

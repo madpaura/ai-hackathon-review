@@ -10,7 +10,7 @@ interface Batch { id: number; filename: string; rows: number; created: number; u
 
 interface RefCol { header: string; filled: number; sample: string[]; keep: boolean; field_key: string | null; label: string; kind: string; hide_blind: boolean; admin_only: boolean; show_ai: boolean }
 interface RefResult { filled: number; unchanged: number; kept: number; replaced: number; conflicts: { project_id: string; field: string; kept: string; in_file: string }[] }
-interface Preview { token: string; filename: string; rows: number; existing_rows: number; headers: string[]; mapping: Record<string, string | null>; fields: Record<string, string>; unmapped_headers: string[]; reference: RefCol[]; sample: Record<string, string>[]; issues: { level: string; row: number | null; message: string }[] }
+interface Preview { token: string; filename: string; rows: number; existing_rows: number; headers: string[]; mapping: Record<string, string | null>; fields: Record<string, string>; unmapped_headers: string[]; reference: RefCol[]; sample: Record<string, string>[]; issues: { level: string; row: number | null; message: string }[]; required: string[] }
 
 export default function ImportPage() {
   const { user } = useAuth();
@@ -45,7 +45,8 @@ export default function ImportPage() {
       reference_columns: refCols.filter((c) => !Object.values(mapping).includes(c.header)), replace_reference: replaceRefs })); } catch (e) { setErr((e as Error).message); } finally { setBusy(false); }
   }
   const errors = p?.issues.filter((i) => i.level === "error") ?? [];
-  const updatesOnly = !!p && p.existing_rows === p.rows && !mapping.problem_statement;
+  const hasSubmission = !!p && p.required.some((k) => mapping[k]);
+  const updatesOnly = !!p && p.existing_rows === p.rows && !hasSubmission;
   return (
     <div className="p-5 space-y-4 max-w-[1200px]">
       <div><h1 className="text-xl font-semibold">Import ideas</h1>
@@ -61,18 +62,18 @@ export default function ImportPage() {
             <div className="text-sm">{errors.length ? <span className="text-rose-700">{errors.length} errors</span> : <span className="text-emerald-700">Ready</span>} · {p.issues.filter((i) => i.level === "warning").length} warnings</div></div>
           <div className="grid md:grid-cols-2 gap-x-6 gap-y-2">
             {Object.entries(p.fields).map(([f, label]) => (
-              <div key={f} className="flex items-center gap-2 text-sm"><span className="w-56 shrink-0">{label}</span>
+              <div key={f} className="flex items-center gap-2 text-sm"><span className="w-56 shrink-0">{label}{p.required.includes(f) && <span className="text-rose-600" title="Required for new ideas"> *</span>}</span>
                 <select className={`input ${mapping[f] ? "" : "border-amber-300 bg-amber-50"}`} value={mapping[f] ?? ""} onChange={(e) => setMapping({ ...mapping, [f]: e.target.value || null })}>
                   <option value="">(not mapped)</option>{p.headers.map((h) => <option key={h} value={h}>{h}</option>)}</select></div>
             ))}
           </div>
-          {p.existing_rows === p.rows && !mapping.problem_statement && (() => {
+          {p.existing_rows === p.rows && !hasSubmission && (() => {
             const over = Object.entries(mapping).filter(([f, h]) => h && f !== "project_id");
             return over.length > 0 && <div className="text-sm border border-amber-300 bg-amber-50 rounded-lg p-2 flex flex-wrap items-center gap-2">
               <span>This file updates existing ideas. These columns would <b>overwrite the teams' submitted fields</b>: {over.map(([f, h]) => `${h} → ${p.fields[f]}`).join(", ")}.</span>
               <button className="btn-ghost !py-1" onClick={() => setMapping(Object.fromEntries(Object.entries(mapping).map(([f, h]) => [f, f === "project_id" ? h : null])))}>Keep them as reference columns instead</button></div>;
           })()}
-          {p.existing_rows > 0 && <p className="text-xs text-muted">{p.existing_rows} of {p.rows} rows update ideas already in the system{p.existing_rows === p.rows && !mapping.problem_statement ? "; their submissions stay unchanged and only the extra columns below are added" : ""}.</p>}
+          {p.existing_rows > 0 && <p className="text-xs text-muted">{p.existing_rows} of {p.rows} rows update ideas already in the system{p.existing_rows === p.rows && !hasSubmission ? "; their submissions stay unchanged and only the extra columns below are added" : ""}.</p>}
           <RefColumns cols={refCols.filter((c) => !Object.values(mapping).includes(c.header))} onChange={(c) => setRefCols(refCols.map((x) => (x.header === c.header ? c : x)))}
             replace={replaceRefs} setReplace={isAdmin(user) ? setReplaceRefs : null} />
           {p.issues.length > 0 && <div className="max-h-40 overflow-auto text-sm border border-line rounded-lg p-2">{p.issues.map((i, k) => <div key={k} className={i.level === "error" ? "text-rose-700" : i.level === "info" ? "text-slate-600" : "text-amber-700"}>{i.row ? `Row ${i.row}: ` : ""}{i.message}</div>)}</div>}

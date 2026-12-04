@@ -19,7 +19,7 @@ from ..db import SessionLocal
 from ..llm.base import LLMError
 from ..llm.factory import get_llm
 from ..models import Idea
-from . import jobs, prompts
+from . import fields, jobs, prompts
 
 log = logging.getLogger(__name__)
 BATCH = 12
@@ -105,14 +105,16 @@ def _idea_card(i: Idea) -> str:
     parts = [f"Title: {cut(i.title, 160)}"]
     if i.ai_summary:
         parts.append(f"Summary: {cut(i.ai_summary, 700)}")
-    parts.append(f"Problem: {cut(i.problem_statement, 600)}")
-    if i.business_process:
-        parts.append(f"Users & process: {cut(i.business_process, 300)}")
-    kw = ", ".join((i.ai_keywords or [])[:10]) or i.keywords
+    parts.append(f"Problem: {cut(fields.primary_text(i), 600)}")
+    if users := fields.by_role(i, "users"):
+        parts.append(f"Users & process: {cut(users, 300)}")
+    for label, v in fields.unroled_long(i)[:3]:
+        parts.append(f"{cut(label, 60)}: {cut(v, 300)}")
+    kw = ", ".join((i.ai_keywords or [])[:10]) or fields.by_role(i, "keywords")
     if kw:
         parts.append(f"Keywords: {cut(kw, 200)}")
-    if i.category:
-        parts.append(f"Category chosen by the team: {cut(i.category, 120)}")
+    if cat := fields.by_role(i, "category"):
+        parts.append(f"Category chosen by the team: {cut(cat, 120)}")
     return "\n".join(parts)
 
 

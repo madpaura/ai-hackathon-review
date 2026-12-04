@@ -34,6 +34,8 @@ def idea_row(idea: Idea, stats: dict, blind: bool, p2stats: dict | None = None, 
     if blind:
         for f in IDENTITY_FIELDS:
             row[f] = "•••"
+    from .fields import for_idea, row_values  # entry-form answers (added fields as f_<key>), masked if set to hide
+    row.update({k: v for k, v in row_values(idea, for_idea(idea), blind).items() if not (blind and k in IDENTITY_FIELDS)})
     docs = [a for a in idea.attachments if a.phase == 1]
     row.update({
         "id": idea.id, "title": idea.title, "status": idea.status, "tags": idea.tags or [],

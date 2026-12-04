@@ -22,7 +22,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..models import ExternalScore, ExternalSource, Idea
-from . import prompts
+from . import fields as form_fields, prompts
 from .ingest import norm, read_table
 
 RECS = ("SHORTLIST", "CONSIDER", "REJECT")
@@ -200,8 +200,8 @@ class Matcher:
             for t in {i.title, i.ai_title}:
                 if t and _ntext(t):
                     self.title[_ntext(t)].append(i.id)
-            if i.problem_statement:
-                self.ps[_ntext(i.problem_statement)[:300]] = i.id
+            if ps := form_fields.primary_text(i):
+                self.ps[_ntext(ps)[:300]] = i.id
         self.titles = list(self.title)
         self.pss = list(self.ps)
 

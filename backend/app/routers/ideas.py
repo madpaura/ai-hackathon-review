@@ -18,7 +18,7 @@ from ..llm.factory import get_llm
 from ..models import (AIAssessment, Attachment, AuditEvent, Comment, Idea, ImageAsset, Notification, Review,
                       Transition, User)
 from ..services import attachments as att_svc
-from ..services import external, jobs, notify, panel, prompts, reference, vision
+from ..services import external, fields, jobs, notify, panel, prompts, reference, vision
 from ..services.ingest import guess_kind, split_attachments
 from ..services.serialize import attachment_summary, blind_for, idea_row
 from ..state import ALLOWED, PHASE1_DECISIONS, PHASE2_STATES, PHASE2_VERDICTS, system_advance, transition
@@ -91,6 +91,7 @@ def idea_detail(idea_id: int, db: Session = Depends(get_db), user: User = Depend
         "extra_columns": {} if blind else {k: v for k, v in ((idea.raw_json or {}).get("extra_columns") or {}).items()
                                            if reference.norm(k) not in ref_headers},
         "reference": reference.detail(idea, refs, blind),
+        "form": fields.detail(idea, fields.for_idea(idea), blind),
         "p2_scores": idea.p2_scores, "p2_summary": idea.p2_summary, "p2_strengths": idea.p2_strengths,
         "p2_weaknesses": idea.p2_weaknesses, "p2_promise_check": idea.p2_promise_check, "p2_risks": idea.p2_risks,
         "code_profile": idea.code_profile, "verdict_reason": idea.verdict_reason,

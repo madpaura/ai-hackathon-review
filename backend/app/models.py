@@ -56,6 +56,8 @@ class Idea(Base):
     # Reference data kept as imported: {field_key: value}; never changed by reviewing or AI steps.
     ref_data: Mapped[dict] = mapped_column(JSON, default=dict)
     ref_src: Mapped[dict] = mapped_column(JSON, default=dict)  # {field_key: {file, batch, at}}
+    # Answers to entry-form questions that have no column of their own: {form_field_key: value}
+    answers: Mapped[dict] = mapped_column(JSON, default=dict)
     import_batch_id: Mapped[int | None] = mapped_column(ForeignKey("import_batches.id"), nullable=True)
 
     # ---- workflow ----
@@ -141,7 +143,8 @@ class Idea(Base):
     def title(self) -> str:
         if self.ai_title:
             return self.ai_title
-        first = (self.problem_statement or "").strip().split("\n")[0]
+        from .services.fields import primary_text  # the entry form's main question (problem statement by default)
+        first = (primary_text(self) or "").strip().split("\n")[0]
         return (first[:117] + "...") if len(first) > 120 else first or self.project_id
 
 
@@ -404,6 +407,29 @@ class JobLog(Base):
     ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     level: Mapped[str] = mapped_column(String(10), default="info")  # info | warning | error
     message: Mapped[str] = mapped_column(Text, default="")
+
+
+class FormField(Base):
+    """A question on the entry form. Built-in questions keep their answers in an Idea column (idea_column);
+    the rest are stored in Idea.answers under `key`."""
+    __tablename__ = "form_fields"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    key: Mapped[str] = mapped_column(String(60), unique=True)
+    label: Mapped[str] = mapped_column(String(200))
+    help: Mapped[str] = mapped_column(Text, default="")
+    kind: Mapped[str] = mapped_column(String(20), default="longtext")  # text|longtext|number|choice|link|date
+    options: Mapped[list] = mapped_column(JSON, default=list)  # choices for kind=choice
+    required: Mapped[bool] = mapped_column(Boolean, default=False)
+    max_len: Mapped[int] = mapped_column(Integer, default=0)  # 0 = the kind's default limit
+    idea_column: Mapped[str] = mapped_column(String(60), default="")
+    role: Mapped[str] = mapped_column(String(20), default="")  # problem|impact|plan: used by summaries and the final round
+    show_ai: Mapped[bool] = mapped_column(Boolean, default=True)
+    hide_blind: Mapped[bool] = mapped_column(Boolean, default=False)
+    show_in_list: Mapped[bool] = mapped_column(Boolean, default=False)
+    aliases: Mapped[list] = mapped_column(JSON, default=list)  # spreadsheet headers matched on import
+    order: Mapped[int] = mapped_column("sort_order", Integer, default=0)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 
 class ReferenceField(Base):

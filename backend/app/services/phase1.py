@@ -19,7 +19,7 @@ from ..llm.base import LLMError
 from ..llm.factory import LLM, get_llm
 from ..models import AIAssessment, Attachment, Idea, now
 from ..state import system_advance
-from . import analytics, attachments, extract, jobs, prompts, reference, vision
+from . import analytics, attachments, extract, fields, jobs, prompts, reference, vision
 
 log = logging.getLogger(__name__)
 CHUNK_CHARS = 120_000  # ~30k tokens; beyond this, map-reduce the document
@@ -42,21 +42,13 @@ def sha(*parts: str) -> str:
     return h.hexdigest()
 
 
-FIELD_LABELS = [
-    ("Project ID", "project_id"), ("Problem Statement", "problem_statement"),
-    ("Business processes & users", "business_process"), ("Why critical now", "why_now"),
-    ("Impact (Accuracy/Productivity/Cost/Speed/Quality)", "impact"),
-    ("Already have vs will build", "have_vs_build"), ("Team", "team"), ("Group", "group"),
-    ("Submitted category", "category"), ("Submitted keywords", "keywords"),
-]
-
-
 def idea_fields(idea: Idea) -> dict[str, str]:
-    return {label: getattr(idea, attr) or "" for label, attr in FIELD_LABELS}
+    """{label: answer} for the entry-form fields shown to the AI (see services.fields)."""
+    return dict(fields.ai_pairs(idea))
 
 
 def fields_text(idea: Idea) -> str:
-    return "\n\n".join(f"### {k}\n{v}" for k, v in idea_fields(idea).items() if v)
+    return "\n\n".join(f"### {k}\n{v}" for k, v in fields.ai_pairs(idea) if v)
 
 
 # ---------------- per-step functions ----------------

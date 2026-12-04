@@ -35,7 +35,7 @@ from ..db import SessionLocal
 from ..llm.factory import get_llm
 from ..models import AIAssessment, Attachment, Claim, Evidence, ImageAsset, Idea, now
 from ..state import system_advance
-from . import attachments, code_analysis, code_map, jobs, media, panel, prompts, vision
+from . import attachments, code_analysis, code_map, fields, jobs, media, panel, prompts, vision
 from .phase1 import doc_wiki, extract_attachment, fields_text, sha
 from .retrieval import Index
 
@@ -356,7 +356,7 @@ def _claims_hint(idea: Idea) -> str:
 
 
 def idea_claims_text(idea: Idea) -> list[str]:
-    out = [idea.impact, idea.have_vs_build, idea.ai_summary]
+    out = [fields.by_role(idea, "impact"), fields.by_role(idea, "plan"), idea.ai_summary]
     for a in _p2(idea, "ppt", "doc"):
         out += [line.strip("-* ") for line in (a.wiki_md or "").splitlines()
                 if line.strip().startswith(("-", "*")) and len(line) > 20][:15]
@@ -515,10 +515,11 @@ def step_index(db: Session, idea: Idea, force: bool) -> None:
     def add(**kw):
         rows.append(Evidence(idea_id=idea.id, **kw))
     # what the team wrote in Phase 1
-    for label, attr in (("Problem", "problem_statement"), ("Impact claimed", "impact"),
-                        ("Already have vs will build", "have_vs_build")):
-        if getattr(idea, attr):
-            add(kind="form", locator=f"Phase 1 form · {label}", title=label, text=getattr(idea, attr)[:4000])
+    form = [("Problem", fields.primary_text(idea)), ("Impact claimed", fields.by_role(idea, "impact")),
+            ("Already have vs will build", fields.by_role(idea, "plan")), *fields.unroled_long(idea)]
+    for label, text in form:
+        if text:
+            add(kind="form", locator=f"Phase 1 form · {label}", title=label, text=text[:4000])
     # deck / documents, slide by slide
     for a in _p2(idea, "ppt", "doc"):
         text = a.extracted_md or ""
@@ -650,7 +651,7 @@ def _dossier_brief(db: Session, idea: Idea) -> str:
     tl = (idea.p2_media or {}).get("timeline") or {}
     claims = list(db.scalars(select(Claim).where(Claim.idea_id == idea.id)))
     parts = [f"# {idea.project_id}: {idea.title}",
-             "## Phase 1 promise\n" + (idea.impact or "")[:1500],
+             "## Phase 1 promise\n" + (fields.by_role(idea, "impact") or fields.primary_text(idea))[:1500],
              "## Code\n" + (code.get("wiki") or code.get("error") or "_no code wiki_")[:5000],
              "## Demo video\n" + (tl.get("summary") or "_no timeline_") +
              (f"\nWorking system shown: {tl.get('working_system_shown')}" if tl else ""),
