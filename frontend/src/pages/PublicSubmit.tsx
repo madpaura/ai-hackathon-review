@@ -89,6 +89,15 @@ export default function PublicSubmit({ preview = false }: { preview?: boolean })
   const [details, setDetails] = useState({ repo_url: "", video_url: "", notes: "" });
   const [busy, setBusy] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  const [tab, setTab] = useState<Tab | null>(() => {
+    const h = window.location.hash.slice(1);
+    return h === "idea" || h === "final" || h === "guide" ? h : null;
+  });
+  useEffect(() => {  // follow #idea / #final / #guide when the address changes (links in emails, back button)
+    const on = () => { const h = window.location.hash.slice(1); if (h === "idea" || h === "final" || h === "guide") setTab(h); };
+    window.addEventListener("hashchange", on);
+    return () => window.removeEventListener("hashchange", on);
+  }, []);
   const store = useMemo(() => sessionStore(token), [token]);
   const [session, setSessionState] = useState(store.get);
   const setSession = (v: string) => { store.set(v); setSessionState(v); };
@@ -111,8 +120,25 @@ export default function PublicSubmit({ preview = false }: { preview?: boolean })
   const required = ORDER.filter((k) => v.required[k]);
   const done = required.filter((k) => v.artifacts[k] || (k === "source" && v.repo_url) || (k === "video" && v.video_url));
   const ready = done.length === required.length;
-  // the team is here to review their idea: final uploads are not open yet, so that part waits, folded away
-  const updateMode = !!v.updates && !v.can_upload && !v.submitted_at;
+  const u = v.updates;
+  const ideaBadge: Badge | null = !u ? null : u.can_edit ? (u.edited_at ? { label: "Updated ✓", tone: "ok" } : { label: "Action needed", tone: "warn" })
+    : { label: u.edited_at ? "Updated ✓" : "Closed", tone: u.edited_at ? "ok" : "muted" };
+  const finalBadge: Badge = v.submitted_at ? { label: "Submitted ✓", tone: "ok" }
+    : v.can_upload ? { label: `${done.length}/${required.length} ready`, tone: "warn" }
+    : { label: v.reason === "deadline_passed" ? "Closed" : "Opens later", tone: "muted" };
+  const tabs: { key: Tab; label: string; short: string; badge?: Badge | null }[] = [
+    ...(u ? [{ key: "idea" as Tab, label: "Your idea", short: "Idea", badge: ideaBadge }] : []),
+    { key: "final", label: "Final submission", short: "Final", badge: finalBadge },
+    { key: "guide", label: "Guidelines", short: "Guide" },
+  ];
+  // open on what needs attention: an idea to review, then uploads that are open
+  const suggested: Tab = u?.can_edit && !u.edited_at ? "idea" : v.can_upload && !v.submitted_at ? "final" : u ? "idea" : "final";
+  const active: Tab = tab && tabs.some((t) => t.key === tab) ? tab : suggested;
+  const go = (t: Tab) => {
+    setTab(t);
+    try { history.replaceState(null, "", `#${t}`); } catch { /* ignore */ }
+    document.getElementById("team-tabs")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
 
   /** A 401 means the emailed-code pass is missing or no longer valid: forget it and ask for a code again. */
   function fail(e: unknown) {
@@ -134,69 +160,122 @@ export default function PublicSubmit({ preview = false }: { preview?: boolean })
       window.scrollTo({ top: 0, behavior: "smooth" });
     } catch (e) { fail(e); } finally { setBusy(false); }
   }
+  const editableCount = u ? u.fields.filter((f) => f.editable).length : 0;
 
   return (
     <Shell>
       {preview && v.preview && <PreviewBanner v={v} />}
       <div className="card p-6">
         <div className="text-xs text-muted font-mono">{v.idea.project_id}{v.idea.team ? ` · ${v.idea.team}` : ""}</div>
-        <h1 className="text-xl font-semibold mt-1">{updateMode ? "Review your idea" : v.title}</h1>
-        {updateMode
-          ? <p className="text-sm opacity-80 mt-1">Hi {v.idea.submitter_first_name || "there"}! Please check the details of <b>{v.idea.title}</b> and update anything that has changed. No login is needed.{v.code_required ? " To make changes you'll enter a code we email to your team." : ""} Keep this link private.</p>
-          : <p className="text-sm opacity-80 mt-1">Hi {v.idea.submitter_first_name || "there"}! This page is for <b>{v.idea.title}</b>. No login is needed.{v.code_required ? " To make changes you'll enter a code we email to your team." : ""} Keep this link private.</p>}
-        {!updateMode && <div className="flex flex-wrap gap-3 mt-4 text-sm">
-          {v.deadline && <span className={`chip px-3 py-1 ${v.deadline_passed ? "bg-rose-100 text-rose-800" : "bg-brand-50 text-brand-700"}`}>Deadline: {fmtWhen(v.deadline)}{v.deadline_passed && v.allow_late ? " (late submissions accepted)" : ""}</span>}
-          {v.submitted_at ? <span className="chip px-3 py-1 bg-emerald-100 text-emerald-800">✓ Submitted {fmtWhen(v.submitted_at)}</span>
-            : <span className="chip px-3 py-1 bg-slate-100 text-slate-700">{done.length}/{required.length} required items ready</span>}
-        </div>}
-        {!v.can_upload && !preview && !updateMode && <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">{REASONS[v.reason] || "Uploads are closed."}</div>}
+        <h1 className="text-xl font-semibold mt-1">{v.idea.title}</h1>
+        <p className="text-sm opacity-80 mt-1">Hi {v.idea.submitter_first_name || "there"}! Everything for your team is on this page. No login is needed.{v.code_required ? " To make changes you'll enter a code we email to your team." : ""} Keep this link private.</p>
+        <div className="label mt-5">What to do now</div>
+        <div className={`grid gap-3 ${u ? "sm:grid-cols-2" : ""}`}>
+          {u && <TaskTile icon="✎" title="Review your idea" badge={ideaBadge!} attention={u.can_edit && !u.edited_at}
+            text={u.can_edit ? `Check what you submitted and update ${editableCount === 1 ? "1 detail" : `up to ${editableCount} details`}, such as your team.` : UPDATE_REASONS[u.reason] || "Updates are closed."}
+            due={u.can_edit ? u.deadline : ""} dueLabel="Update by"
+            action={{ label: u.can_edit ? (u.edited_at ? "Review again" : "Review & update") : "View your idea", onClick: () => go("idea") }} />}
+          <TaskTile icon="⇪" title={v.title} badge={finalBadge} attention={v.can_upload && !v.submitted_at}
+            text={v.submitted_at ? `Received ${fmtWhen(v.submitted_at)}.${v.locked ? " Your entry is locked." : ""}`
+              : v.can_upload ? `Upload your ${required.map((k) => v.artifacts_spec[k].label.toLowerCase()).join(", ")}.` : SHORT_REASONS[v.reason] || "Not open right now."}
+            due={!v.submitted_at && (v.can_upload || v.reason === "portal_closed" || v.reason === "link_inactive") ? v.deadline : ""} dueLabel="Due"
+            action={{ label: v.submitted_at ? "View submission" : v.can_upload ? "Upload files" : "See what you'll need", onClick: () => go("final") }} />
+        </div>
         {msg && <div className="mt-4 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800">{msg}</div>}
       </div>
 
       {needCode && <CodeCard v={v} base={base} onVerified={(s) => { setSession(s); setErr(null); setMsg(v.can_upload ? "Thanks, you can now upload and submit from this browser." : "Thanks, you can now update your idea from this browser."); load(); }} />}
 
-      {v.updates && <IdeaCard u={v.updates} base={base} session={session} disabled={editLocked} preview={preview} onSaved={(r) => { setV(r); setErr(null); }} onError={fail} />}
-      {updateMode && err && <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800">{err}</div>}
-
-      {updateMode ? (
-        <details className="card p-6 group">
-          <summary className="cursor-pointer select-none font-semibold flex items-center justify-between gap-3">
-            <span>{v.title}: guidelines</span><span className="text-xs font-normal opacity-70">{REASONS[v.reason] ? "Opens later · show" : "Show"}</span></summary>
-          <div className="mt-4 space-y-4">
-            {REASONS[v.reason] && <div className="rounded-lg border border-line bg-slate-50 px-3 py-2 text-sm text-slate-700">{REASONS[v.reason]}</div>}
-            <Guidelines v={v} />
-          </div>
-        </details>
-      ) : <>
-      <div className="card p-6"><Guidelines v={v} /></div>
-
-      <div className="grid md:grid-cols-3 gap-4">
-        {ORDER.map((k) => <UploadCard key={k} kind={k} v={v} base={base} session={session} disabled={locked} onDone={(r) => { setV(r); setErr(null); }} onError={fail} />)}
-      </div>
-
-      <div className="card p-6 space-y-3">
-        <div className="font-semibold">Optional details</div>
-        <div className="grid md:grid-cols-2 gap-3">
-          <div><label className="label">Repository link</label><input className="input" disabled={locked} value={details.repo_url} onChange={(e) => setDetails({ ...details, repo_url: e.target.value })} placeholder="https://github.com/org/repo (in addition to, or instead of, the zip)" /></div>
-          <div><label className="label">Video link (if over the size limit)</label><input className="input" disabled={locked} value={details.video_url} onChange={(e) => setDetails({ ...details, video_url: e.target.value })} placeholder="https://…" /></div>
-        </div>
-        <div><label className="label">Notes for the panel</label><textarea className="input" rows={3} disabled={locked} value={details.notes} onChange={(e) => setDetails({ ...details, notes: e.target.value })} placeholder="How to run it, test accounts, what to look at first…" /></div>
-        <div className="flex justify-end"><button className="btn-ghost" disabled={locked} onClick={saveDetails}>Save details</button></div>
+      <div id="team-tabs" role="tablist" aria-label="Sections" className="card p-1.5 flex gap-1 sticky top-2 z-20 scroll-mt-2">
+        {tabs.map((t) => (
+          <button key={t.key} role="tab" aria-selected={active === t.key} onClick={() => go(t.key)}
+            className={`pub-tab flex-1 min-w-0 whitespace-nowrap flex items-center justify-center gap-1.5 sm:gap-2 rounded-lg px-2 sm:px-4 py-2.5 text-sm font-semibold transition ${active === t.key ? "pub-tab-active bg-brand-600 text-white shadow-sm" : "text-slate-600 hover:bg-slate-100"}`}>
+            <span className="sm:hidden">{t.short}</span><span className="hidden sm:inline">{t.label}</span>
+            {t.badge && <span className="hidden sm:inline-flex"><BadgeChip b={t.badge} onDark={active === t.key} /></span>}
+            {t.badge && t.badge.tone !== "muted" && <span title={t.badge.label} className={`sm:hidden w-2 h-2 rounded-full ${t.badge.tone === "warn" ? "bg-amber-400" : "bg-emerald-400"}`} />}
+          </button>))}
       </div>
 
       {err && <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800">{err}</div>}
-      <div className="card p-6 flex flex-wrap items-center justify-between gap-3">
-        <div className="text-sm">{ready ? "All required items are ready." : `Still needed: ${required.filter((k) => !done.includes(k)).map((k) => v.artifacts_spec[k].label).join(", ")}`}
-          {v.submitted_at && !v.locked && <div className="text-xs text-muted">Already submitted. Submitting again records your latest files.</div>}
-          {v.lock_after_submit && !v.locked && <div className="text-xs text-amber-800">Submitting locks your entry: after that, files can only be changed by the organisers.</div>}</div>
-        {confirming ? <div className="flex items-center gap-2"><span className="text-sm">Submit and lock your entry?</span>
-            <button className="btn-ghost" onClick={() => setConfirming(false)}>Cancel</button>
-            <button className="btn-primary" disabled={busy} onClick={submit}>{busy ? "Submitting…" : "Yes, submit"}</button></div>
-          : <button className="btn-primary !px-5 !py-2" disabled={locked || !ready || busy} onClick={() => (v.lock_after_submit ? setConfirming(true) : submit())}>
-            {busy ? "Submitting…" : v.submitted_at ? "Re-submit" : "Submit final entry"}</button>}
-      </div>
+
+      {active === "idea" && u && <IdeaCard u={u} base={base} session={session} disabled={editLocked} preview={preview} onSaved={(r) => { setV(r); setErr(null); }} onError={fail} />}
+
+      {active === "guide" && <div className="card p-6"><Guidelines v={v} /></div>}
+
+      {active === "final" && <>
+        {!v.can_upload && !v.submitted_at && !preview && (
+          <div className="card p-4 flex flex-wrap items-center justify-between gap-3 border-amber-200 bg-amber-50/60">
+            <div className="text-sm text-amber-900"><b>{finalBadge.label}.</b> {REASONS[v.reason] || "Uploads are closed."}</div>
+            <button className="btn-ghost" onClick={() => go("guide")}>Read the guidelines</button>
+          </div>)}
+        <div className="grid md:grid-cols-3 gap-4">
+          {ORDER.map((k) => <UploadCard key={k} kind={k} v={v} base={base} session={session} disabled={locked} onDone={(r) => { setV(r); setErr(null); }} onError={fail} />)}
+        </div>
+        <div className="card p-6 space-y-3">
+          <div className="font-semibold">Optional details</div>
+          <div className="grid md:grid-cols-2 gap-3">
+            <div><label className="label">Repository link</label><input className="input" disabled={locked} value={details.repo_url} onChange={(e) => setDetails({ ...details, repo_url: e.target.value })} placeholder="https://github.com/org/repo (in addition to, or instead of, the zip)" /></div>
+            <div><label className="label">Video link (if over the size limit)</label><input className="input" disabled={locked} value={details.video_url} onChange={(e) => setDetails({ ...details, video_url: e.target.value })} placeholder="https://…" /></div>
+          </div>
+          <div><label className="label">Notes for the panel</label><textarea className="input" rows={3} disabled={locked} value={details.notes} onChange={(e) => setDetails({ ...details, notes: e.target.value })} placeholder="How to run it, test accounts, what to look at first…" /></div>
+          <div className="flex justify-end"><button className="btn-ghost" disabled={locked} onClick={saveDetails}>Save details</button></div>
+        </div>
+        <div className="card p-6 flex flex-wrap items-center justify-between gap-3">
+          <div className="text-sm">{ready ? "All required items are ready." : `Still needed: ${required.filter((k) => !done.includes(k)).map((k) => v.artifacts_spec[k].label).join(", ")}`}
+            {v.submitted_at && !v.locked && <div className="text-xs text-muted">Already submitted. Submitting again records your latest files.</div>}
+            {v.lock_after_submit && !v.locked && <div className="text-xs text-amber-800">Submitting locks your entry: after that, files can only be changed by the organisers.</div>}</div>
+          {confirming ? <div className="flex items-center gap-2"><span className="text-sm">Submit and lock your entry?</span>
+              <button className="btn-ghost" onClick={() => setConfirming(false)}>Cancel</button>
+              <button className="btn-primary" disabled={busy} onClick={submit}>{busy ? "Submitting…" : "Yes, submit"}</button></div>
+            : <button className="btn-primary !px-5 !py-2" disabled={locked || !ready || busy} onClick={() => (v.lock_after_submit ? setConfirming(true) : submit())}>
+              {busy ? "Submitting…" : v.submitted_at ? "Re-submit" : "Submit final entry"}</button>}
+        </div>
       </>}
     </Shell>
+  );
+}
+
+type Tab = "idea" | "final" | "guide";
+interface Badge { label: string; tone: "ok" | "warn" | "muted" }
+const TONE: Record<Badge["tone"], string> = { ok: "bg-emerald-100 text-emerald-800", warn: "bg-amber-100 text-amber-900", muted: "bg-slate-100 text-slate-600" };
+const SHORT_REASONS: Record<string, string> = {
+  portal_closed: "Opens when the panel starts the final round. You can see what you'll need now.",
+  link_inactive: "Opens when the panel activates your team's link.", deadline_passed: "The deadline has passed.",
+  closed_decided: "Closed for this idea.", submitted_locked: "Submitted and locked.",
+};
+
+function BadgeChip({ b, onDark = false }: { b: Badge; onDark?: boolean }) {
+  return <span className={`chip whitespace-nowrap ${onDark ? "bg-white/20 text-white" : TONE[b.tone]}`}>{b.label}</span>;
+}
+
+/** "5 days left", "18 hours left"; urgent in the last two days. */
+function timeLeft(iso: string): { text: string; urgent: boolean } | null {
+  const s = /[zZ]|[+-]\d\d:?\d\d$/.test(iso) ? iso : iso + "Z";
+  const ms = new Date(s).getTime() - Date.now();
+  if (isNaN(ms)) return null;
+  if (ms <= 0) return { text: "closed", urgent: true };
+  const h = ms / 36e5;
+  if (h < 1) return { text: "less than an hour left", urgent: true };
+  if (h < 24) return { text: `${Math.floor(h)} hour${Math.floor(h) === 1 ? "" : "s"} left`, urgent: true };
+  const d = Math.floor(h / 24);
+  return { text: `${d} day${d === 1 ? "" : "s"} left`, urgent: h < 48 };
+}
+
+function TaskTile({ icon, title, badge, text, due, dueLabel, action, attention }: {
+  icon: string; title: string; badge: Badge; text: string; due: string; dueLabel: string; attention: boolean;
+  action: { label: string; onClick: () => void };
+}) {
+  const left = due ? timeLeft(due) : null;
+  return (
+    <div className={`task-tile rounded-xl border p-4 flex flex-col gap-2 ${attention ? "task-tile-attention border-brand-300 bg-brand-50/50 ring-1 ring-brand-200" : "border-line bg-white/60"}`}>
+      <div className="flex items-start justify-between gap-2">
+        <div className="flex items-center gap-2 font-semibold"><span className="task-icon w-8 h-8 rounded-lg bg-brand-100 text-brand-700 flex items-center justify-center text-base">{icon}</span>{title}</div>
+        <BadgeChip b={badge} />
+      </div>
+      <p className="text-sm opacity-80 flex-1">{text}</p>
+      {due && <div className={`text-xs font-medium ${left?.urgent ? "text-rose-700" : "opacity-70"}`}>{dueLabel} {fmtWhen(due)}{left ? ` · ${left.text}` : ""}</div>}
+      <div><button className={`${attention ? "btn-primary" : "btn-ghost"} !px-4`} onClick={action.onClick}>{action.label} →</button></div>
+    </div>
   );
 }
 
@@ -231,30 +310,52 @@ function IdeaCard({ u, base, session, disabled, preview, onSaved, onError }: { u
     if (f.kind === "number") return <input {...p} inputMode="decimal" />;
     return <input {...p} type={f.kind === "link" ? "url" : "text"} placeholder={f.kind === "link" ? "https://…" : ""} />;
   };
+  const canChange = (f: UpdField) => f.editable && u.can_edit;
+  const changeable = u.fields.filter(canChange);
+  const asSubmitted = u.fields.filter((f) => !canChange(f));
+  const field = (f: UpdField) => (
+    <div key={f.key}>
+      <div className="label">{f.label}{f.required ? <span className="text-rose-600"> *</span> : null}</div>
+      {input(f)}{f.help && <p className="text-xs text-muted mt-0.5">{f.help}</p>}
+    </div>);
   return (
-    <div className="card p-6 space-y-4 border-brand-300">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="font-semibold text-lg">Your idea</div>
-        <div className="flex flex-wrap gap-2 text-sm">
-          {u.deadline && <span className={`chip px-3 py-1 ${u.deadline_passed ? "bg-rose-100 text-rose-800" : "bg-brand-50 text-brand-700"}`}>Update by {fmtWhen(u.deadline)}</span>}
-          {u.edited_at && <span className="chip px-3 py-1 bg-emerald-100 text-emerald-800">Last updated {fmtWhen(u.edited_at)}</span>}
+    <div className="space-y-4">
+      <div className="card p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="font-semibold text-lg">{changeable.length ? "Update your details" : "Your idea"}</div>
+          <div className="flex flex-wrap gap-2 text-sm">
+            {u.deadline && u.can_edit && <span className={`chip px-3 py-1 ${u.deadline_passed ? "bg-rose-100 text-rose-800" : "bg-brand-50 text-brand-700"}`}>Update by {fmtWhen(u.deadline)}</span>}
+            {u.edited_at && <span className="chip px-3 py-1 bg-emerald-100 text-emerald-800">Last updated {fmtWhen(u.edited_at)}</span>}
+          </div>
         </div>
+        {u.note_md && u.can_edit && <Markdown>{u.note_md}</Markdown>}
+        {!u.can_edit && !preview && <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">{UPDATE_REASONS[u.reason] || "Updates are closed."}</div>}
+        {u.values_hidden ? (u.can_edit && <p className="text-sm text-muted">Enter the code we email you (above) to see and update your idea's details.</p>)
+          : changeable.length > 0 && <div className="space-y-4">{changeable.map(field)}</div>}
+        {saved && !dirty.length && <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800">✓ {saved}</div>}
       </div>
-      {u.note_md && <Markdown>{u.note_md}</Markdown>}
-      {!u.can_edit && !preview && <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">{UPDATE_REASONS[u.reason] || "Updates are closed."}</div>}
-      {u.values_hidden ? (u.can_edit && <p className="text-sm text-muted">Enter the code we email you (above) to see and update your idea's details.</p>) : <>
-        {editable.length > 0 && u.can_edit && <p className="text-sm text-slate-600">You can change: {editable.map((f) => f.label).join(", ")}. The rest is shown as you submitted it.</p>}
-        <div className="space-y-4">{u.fields.map((f) => (
-          <div key={f.key}>
-            <div className="label">{f.label}{f.editable && f.required ? <span className="text-rose-600"> *</span> : null}{f.editable && u.can_edit ? <span className="chip bg-brand-50 text-brand-700 ml-2 normal-case">can change</span> : null}</div>
-            {f.editable && u.can_edit ? <>{input(f)}{f.help && <p className="text-xs text-muted mt-0.5">{f.help}</p>}</>
-              : <div className="text-sm whitespace-pre-wrap text-slate-700">{f.value || <span className="text-muted">—</span>}</div>}
-          </div>))}</div>
-        {u.can_edit && editable.length > 0 && <div className="flex items-center justify-end gap-3">
-          {saved && <span className="text-sm text-emerald-700">{saved}</span>}
-          {dirty.length > 0 && <span className="text-xs text-muted">{dirty.length} unsaved change(s)</span>}
-          <button className="btn-primary" disabled={disabled || busy || !dirty.length} onClick={save}>{busy ? "Saving…" : "Save changes"}</button></div>}
-      </>}
+
+      {!u.values_hidden && asSubmitted.length > 0 && (
+        <div className="card p-6 space-y-4">
+          <div><div className="font-semibold">As you submitted it</div>
+            <p className="text-xs text-muted">{changeable.length ? "These can't be changed now. Contact the organisers if something here is wrong." : "Your idea as the panel sees it."}</p></div>
+          <div className="grid gap-4">{asSubmitted.map((f) => (
+            <div key={f.key} className="rounded-lg bg-slate-50/70 border border-line px-4 py-3">
+              <div className="label !mb-1">{f.label}</div>
+              <div className="text-sm whitespace-pre-wrap text-slate-700">{f.value || <span className="text-muted">—</span>}</div>
+            </div>))}</div>
+        </div>)}
+
+      {u.can_edit && changeable.length > 0 && dirty.length > 0 && (
+        <div className="sticky bottom-3 z-20">
+          <div className="card px-4 py-3 flex flex-wrap items-center justify-between gap-3 shadow-lg ring-1 ring-brand-200">
+            <span className="text-sm font-medium">{dirty.length} unsaved change{dirty.length === 1 ? "" : "s"}: {dirty.map((f) => f.label).join(", ")}</span>
+            <span className="flex gap-2">
+              <button className="btn-ghost" disabled={busy} onClick={() => { setVals(initial); setSaved(""); }}>Discard</button>
+              <button className="btn-primary !px-5" disabled={disabled || busy} onClick={save}>{busy ? "Saving…" : "Save changes"}</button>
+            </span>
+          </div>
+        </div>)}
     </div>
   );
 }

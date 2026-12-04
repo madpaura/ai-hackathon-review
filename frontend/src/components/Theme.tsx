@@ -39,7 +39,10 @@ function ThemeStyles({ t }: { t: PageTheme }) {
 .hrs-themed .btn-primary { background:${hex(t.primary)}; color:${hex(t.header_text)}; border-color:${hex(t.primary)}; }
 .hrs-themed .btn-primary:hover { filter:brightness(1.1); }
 .hrs-themed .theme-accent { background:${hex(t.accent)}; }
-.hrs-themed .theme-chip { background:${hex(t.primary)}1a; color:${hex(t.heading)}; }`;
+.hrs-themed .theme-chip { background:${hex(t.primary)}1a; color:${hex(t.heading)}; }
+.hrs-themed .pub-tab-active { background:${hex(t.primary)}; color:${hex(t.header_text)}; }
+.hrs-themed .task-tile-attention { border-color:${hex(t.primary)}66; background:${hex(t.primary)}0d; --tw-ring-color:${hex(t.primary)}33; }
+.hrs-themed .task-icon { background:${hex(t.primary)}1a; color:${hex(t.primary)}; }`;
   return <style>{css}</style>;
 }
 
