@@ -179,10 +179,10 @@ class MarkdownIn(BaseModel):
 
 
 @router.post("/email/render")
-def render_markdown(body: MarkdownIn, _: User = Depends(require_reviewer)):
-    """How an email body (Markdown) looks when sent: the HTML part and the plain-text part."""
+def render_markdown(body: MarkdownIn, db: Session = Depends(get_db), _: User = Depends(require_reviewer)):
+    """How an email body (Markdown) looks when sent: the HTML part (in the event theme) and the plain-text part."""
     from ..services import email_md
-    return {"html": email_md.to_html(body.body), "text": email_md.to_text(body.body)}
+    return {"html": notify.html_body(body.body, db), "text": email_md.to_text(body.body)}
 
 
 @router.get("/email/preview-ideas")

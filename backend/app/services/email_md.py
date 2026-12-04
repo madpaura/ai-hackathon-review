@@ -73,39 +73,52 @@ class _BlockStarts(Preprocessor):
 
 
 class _InlineStyles(Treeprocessor):
+    def __init__(self, md, styles: dict):
+        super().__init__(md)
+        self.styles = styles
+
     def run(self, root):
         in_pre = {id(c) for pre in root.iter("pre") for c in pre.iter("code")}
         for el in root.iter():
             if el.tag == "p" and not len(el) and _STASHED.fullmatch(el.text or ""):
                 continue  # a fenced code block's placeholder: Markdown removes this <p> only when it is bare
-            base = PRE_CODE if id(el) in in_pre else STYLES.get(el.tag)
+            base = PRE_CODE if id(el) in in_pre else self.styles.get(el.tag)
             if base:
                 own = el.get("style")
                 el.set("style", f"{base};{own}" if own else base)
 
 
 class _EmailExt(Extension):
+    def __init__(self, styles: dict | None = None):
+        super().__init__()
+        self.styles = styles or STYLES
+
     def extendMarkdown(self, md):  # noqa: N802 (markdown API)
         md.preprocessors.deregister("html_block")  # raw HTML is shown as text, never rendered
         md.inlinePatterns.deregister("html")
         md.preprocessors.register(_BlockStarts(md), "block_starts", 25)
         md.inlinePatterns.register(_BareUrl(_URL, md), "bare_url", 115)
         md.inlinePatterns.register(SimpleTagInlineProcessor(r"(~~)(?=\S)(.+?)(?<=\S)~~", "del"), "strike", 65)
-        md.treeprocessors.register(_InlineStyles(md), "inline_styles", 1)
+        md.treeprocessors.register(_InlineStyles(md, self.styles), "inline_styles", 1)
 
 
-def _md() -> markdown.Markdown:
-    return markdown.Markdown(extensions=["tables", "fenced_code", "sane_lists", "nl2br", _EmailExt()],
+def _md(styles: dict | None = None) -> markdown.Markdown:
+    return markdown.Markdown(extensions=["tables", "fenced_code", "sane_lists", "nl2br", _EmailExt(styles)],
                              output_format="html")
+
+
+def inner_html(body: str, styles: dict | None = None) -> str:
+    """The Markdown body as styled HTML, without the outer wrapper (the theme adds its own)."""
+    styles = styles or STYLES
+    inner = _md(styles).convert(body or "")
+    # fenced code blocks are added as finished HTML, after the styles were applied to the tree
+    return re.sub(r"<pre><code([^>]*)>", lambda m: f'<pre style="{styles["pre"]}"><code{m.group(1)} '
+                  f'style="{PRE_CODE}">', inner)
 
 
 def to_html(body: str) -> str:
     """The HTML part of an email, from its Markdown body."""
-    inner = _md().convert(body or "")
-    # fenced code blocks are added as finished HTML, after the styles were applied to the tree
-    inner = re.sub(r"<pre><code([^>]*)>", lambda m: f'<pre style="{STYLES["pre"]}"><code{m.group(1)} '
-                   f'style="{PRE_CODE}">', inner)
-    return f'<div style="{WRAP}">{inner}</div>'
+    return f'<div style="{WRAP}">{inner_html(body)}</div>'
 
 
 def to_text(body: str) -> str:

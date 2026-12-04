@@ -13,7 +13,7 @@ from .llm import connections
 from .config import get_settings
 from .db import Base, SessionLocal, engine
 from .models import User
-from .routers import (admin, auth, backups, external, final_round, finals, form, ideas, llm, notifications,
+from .routers import (admin, auth, backups, external, final_round, finals, form, ideas, llm, notifications, theme,
                       reference, workflow)
 from .services import fields
 from .services import finals as _finals, jobs, notify, phase1, phase2, prompts  # noqa: F401 — modules register jobs
@@ -105,6 +105,8 @@ app.include_router(reference.router)
 app.include_router(form.router)
 app.include_router(final_round.admin)
 app.include_router(final_round.public)
+app.include_router(theme.router)
+app.include_router(theme.public)
 
 
 @app.get("/api/health")

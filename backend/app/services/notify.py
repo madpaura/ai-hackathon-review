@@ -659,7 +659,7 @@ def preview(db: Session, idea: Idea, event: str, reason: str, tpl: dict | None =
     internal = {i["key"] for g in catalog if g["internal"] for i in g["items"]}
     cfg = get_config(db)
     sender = formataddr((cfg.get("from_name") or "", cfg["from_email"])) if cfg.get("from_email") else ""
-    return out | {"html": html_body(out["body"]), "text": email_md.to_text(out["body"]), "from": sender,
+    return out | {"html": html_body(out["body"], db), "text": email_md.to_text(out["body"]), "from": sender,
                   "idea": {"id": idea.id, "project_id": idea.project_id, "title": idea.title},
                   "unknown": sorted(used - known), "empty": sorted(k for k in used & known if not str(ctx.get(k, "")).strip()),
                   "internal": sorted(used & internal), "cc_skipped": ctx.get("_cc_skipped", [])}
@@ -771,7 +771,7 @@ def _connect(cfg: dict) -> smtplib.SMTP:
     return server
 
 
-def _message(cfg: dict, to: str, cc: str, subject: str, body: str) -> EmailMessage:
+def _message(cfg: dict, to: str, cc: str, subject: str, body: str, db: Session | None = None) -> EmailMessage:
     msg = EmailMessage()
     msg["From"] = formataddr((cfg.get("from_name") or "", cfg["from_email"]))
     msg["To"] = to
@@ -782,13 +782,26 @@ def _message(cfg: dict, to: str, cc: str, subject: str, body: str) -> EmailMessa
     msg["Subject"] = subject
     msg["Message-ID"] = make_msgid(domain=cfg["from_email"].split("@")[-1])
     msg.set_content(email_md.to_text(body))
-    msg.add_alternative(html_body(body), subtype="html")
+    from . import theme
+    html, related = theme.render(db, body, hackathon_name=cfg.get("hackathon_name") or "") if db is not None \
+        else (email_md.to_html(body), [])
+    msg.add_alternative(html, subtype="html")
+    if related:  # theme images travel inside the message (multipart/related), so they show without downloading
+        part = msg.get_payload()[1]
+        for cid, data, mime in related:
+            maintype, subtype = mime.split("/", 1)
+            part.add_related(data, maintype=maintype, subtype=subtype, cid=f"<{cid}>", disposition="inline",
+                             filename=f"{cid.split('-')[0]}.{'png' if subtype == 'png' else 'jpg'}")
     return msg
 
 
-def html_body(body: str) -> str:
-    """Email bodies are Markdown (see email_md): this is the HTML part."""
-    return email_md.to_html(body)
+def html_body(body: str, db: Session | None = None) -> str:
+    """Email bodies are Markdown (see email_md): this is the HTML part, in the event theme when it is on.
+    For showing in the browser: theme images are inlined as data: URLs."""
+    if db is None:
+        return email_md.to_html(body)
+    from . import theme
+    return theme.render(db, body, inline_images=False, hackathon_name=get_config(db).get("hackathon_name") or "")[0]
 
 
 def send_test(db: Session, to: str) -> None:
@@ -797,7 +810,7 @@ def send_test(db: Session, to: str) -> None:
         raise SMTPConfigError("Enter a valid test address")
     with _connect(cfg) as server:
         server.send_message(_message(cfg, to, "", f"Test email from {cfg.get('hackathon_name')} review system",
-                                     "This is a test message. SMTP settings are working."))
+                                     "This is a test message. SMTP settings are working.", db))
 
 
 def email_ready(db: Session) -> bool:
@@ -812,7 +825,7 @@ def send_direct(db: Session, to: str, subject: str, body: str) -> None:
     if not EMAIL_RE.match(to or ""):
         raise SMTPConfigError("No valid recipient address")
     with _connect(cfg) as server:
-        server.send_message(_message(cfg, to, "", subject, body))
+        server.send_message(_message(cfg, to, "", subject, body, db))
 
 
 def send_ids(ids: list[int], actor: str, progress=None, should_stop=None) -> dict:
@@ -847,7 +860,7 @@ def send_ids(ids: list[int], actor: str, progress=None, should_stop=None) -> dic
                     jobs.job_log(f"✗ email #{n.id} ({n.event}): no valid recipient address", "warning")
                     continue
                 try:
-                    server.send_message(_message(cfg, n.to_email, n.cc, n.subject, n.body))
+                    server.send_message(_message(cfg, n.to_email, n.cc, n.subject, n.body, db))
                     n.status, n.error, n.sent_at, n.sent_by = "sent", "", now(), actor
                     idea = db.get(Idea, n.idea_id)
                     db.add(AuditEvent(actor_name=actor, action="email.sent", target=idea.project_id if idea else "",

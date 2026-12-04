@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useParams } from "react-router-dom";
 import { api } from "../api";
 import { Markdown } from "../components/ui";
+import { ThemedPage, usePublicTheme } from "../components/Theme";
 
 interface UpdField { key: string; label: string; help: string; kind: string; options: string[]; required: boolean; limit: number; value: string; editable: boolean }
 interface Updates {
@@ -110,6 +111,8 @@ export default function PublicSubmit({ preview = false }: { preview?: boolean })
   const required = ORDER.filter((k) => v.required[k]);
   const done = required.filter((k) => v.artifacts[k] || (k === "source" && v.repo_url) || (k === "video" && v.video_url));
   const ready = done.length === required.length;
+  // the team is here to review their idea: final uploads are not open yet, so that part waits, folded away
+  const updateMode = !!v.updates && !v.can_upload && !v.submitted_at;
 
   /** A 401 means the emailed-code pass is missing or no longer valid: forget it and ask for a code again. */
   function fail(e: unknown) {
@@ -137,27 +140,35 @@ export default function PublicSubmit({ preview = false }: { preview?: boolean })
       {preview && v.preview && <PreviewBanner v={v} />}
       <div className="card p-6">
         <div className="text-xs text-muted font-mono">{v.idea.project_id}{v.idea.team ? ` · ${v.idea.team}` : ""}</div>
-        <h1 className="text-xl font-semibold mt-1">{v.title}</h1>
-        <p className="text-sm text-slate-600 mt-1">Hi {v.idea.submitter_first_name || "there"}! This page is for <b>{v.idea.title}</b>. No login is needed.{v.code_required ? " To make changes you'll enter a code we email to your team." : ""} Keep this link private.</p>
-        <div className="flex flex-wrap gap-3 mt-4 text-sm">
+        <h1 className="text-xl font-semibold mt-1">{updateMode ? "Review your idea" : v.title}</h1>
+        {updateMode
+          ? <p className="text-sm opacity-80 mt-1">Hi {v.idea.submitter_first_name || "there"}! Please check the details of <b>{v.idea.title}</b> and update anything that has changed. No login is needed.{v.code_required ? " To make changes you'll enter a code we email to your team." : ""} Keep this link private.</p>
+          : <p className="text-sm opacity-80 mt-1">Hi {v.idea.submitter_first_name || "there"}! This page is for <b>{v.idea.title}</b>. No login is needed.{v.code_required ? " To make changes you'll enter a code we email to your team." : ""} Keep this link private.</p>}
+        {!updateMode && <div className="flex flex-wrap gap-3 mt-4 text-sm">
           {v.deadline && <span className={`chip px-3 py-1 ${v.deadline_passed ? "bg-rose-100 text-rose-800" : "bg-brand-50 text-brand-700"}`}>Deadline: {fmtWhen(v.deadline)}{v.deadline_passed && v.allow_late ? " (late submissions accepted)" : ""}</span>}
           {v.submitted_at ? <span className="chip px-3 py-1 bg-emerald-100 text-emerald-800">✓ Submitted {fmtWhen(v.submitted_at)}</span>
             : <span className="chip px-3 py-1 bg-slate-100 text-slate-700">{done.length}/{required.length} required items ready</span>}
-        </div>
-        {!v.can_upload && !preview && <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">{REASONS[v.reason] || "Uploads are closed."}</div>}
+        </div>}
+        {!v.can_upload && !preview && !updateMode && <div className="mt-4 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">{REASONS[v.reason] || "Uploads are closed."}</div>}
         {msg && <div className="mt-4 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800">{msg}</div>}
       </div>
 
       {needCode && <CodeCard v={v} base={base} onVerified={(s) => { setSession(s); setErr(null); setMsg(v.can_upload ? "Thanks, you can now upload and submit from this browser." : "Thanks, you can now update your idea from this browser."); load(); }} />}
 
       {v.updates && <IdeaCard u={v.updates} base={base} session={session} disabled={editLocked} preview={preview} onSaved={(r) => { setV(r); setErr(null); }} onError={fail} />}
+      {updateMode && err && <div className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-800">{err}</div>}
 
-      <div className="card p-6">
-        <Markdown>{v.guidelines_md}</Markdown>
-        {v.links.length > 0 && <div className="mt-4"><div className="label">Useful links</div>
-          <ul className="space-y-1 text-sm">{v.links.map((l) => <li key={l.url}><a className="text-brand-700 underline" href={l.url} target="_blank" rel="noreferrer noopener">{l.label}</a></li>)}</ul></div>}
-        {v.contact_email && <p className="text-sm text-muted mt-4">Questions? <a className="underline" href={`mailto:${v.contact_email}`}>{v.contact_email}</a></p>}
-      </div>
+      {updateMode ? (
+        <details className="card p-6 group">
+          <summary className="cursor-pointer select-none font-semibold flex items-center justify-between gap-3">
+            <span>{v.title}: guidelines</span><span className="text-xs font-normal opacity-70">{REASONS[v.reason] ? "Opens later · show" : "Show"}</span></summary>
+          <div className="mt-4 space-y-4">
+            {REASONS[v.reason] && <div className="rounded-lg border border-line bg-slate-50 px-3 py-2 text-sm text-slate-700">{REASONS[v.reason]}</div>}
+            <Guidelines v={v} />
+          </div>
+        </details>
+      ) : <>
+      <div className="card p-6"><Guidelines v={v} /></div>
 
       <div className="grid md:grid-cols-3 gap-4">
         {ORDER.map((k) => <UploadCard key={k} kind={k} v={v} base={base} session={session} disabled={locked} onDone={(r) => { setV(r); setErr(null); }} onError={fail} />)}
@@ -184,6 +195,7 @@ export default function PublicSubmit({ preview = false }: { preview?: boolean })
           : <button className="btn-primary !px-5 !py-2" disabled={locked || !ready || busy} onClick={() => (v.lock_after_submit ? setConfirming(true) : submit())}>
             {busy ? "Submitting…" : v.submitted_at ? "Re-submit" : "Submit final entry"}</button>}
       </div>
+      </>}
     </Shell>
   );
 }
@@ -245,6 +257,15 @@ function IdeaCard({ u, base, session, disabled, preview, onSaved, onError }: { u
       </>}
     </div>
   );
+}
+
+function Guidelines({ v }: { v: View }) {
+  return <>
+    <Markdown>{v.guidelines_md}</Markdown>
+    {v.links.length > 0 && <div className="mt-4"><div className="label">Useful links</div>
+      <ul className="space-y-1 text-sm">{v.links.map((l) => <li key={l.url}><a className="text-brand-700 underline" href={l.url} target="_blank" rel="noreferrer noopener">{l.label}</a></li>)}</ul></div>}
+    {v.contact_email && <p className="text-sm text-muted mt-4">Questions? <a className="underline" href={`mailto:${v.contact_email}`}>{v.contact_email}</a></p>}
+  </>;
 }
 
 function PreviewBanner({ v }: { v: View }) {
@@ -338,10 +359,7 @@ function CodeCard({ v, base, onVerified }: { v: View; base: string; onVerified: 
 }
 
 function Shell({ children }: { children: React.ReactNode }) {
-  return (
-    <div className="min-h-full">
-      <header className="border-b border-line bg-white"><div className="max-w-4xl mx-auto px-4 py-3 font-semibold">AI Hackathon · Final submission</div></header>
-      <main className="max-w-4xl mx-auto p-4 space-y-4">{children}</main>
-    </div>
-  );
+  const theme = usePublicTheme();
+  useEffect(() => { if (theme?.name) document.title = theme.name; }, [theme]);
+  return <ThemedPage theme={theme} title="AI Hackathon · Final submission">{children}</ThemedPage>;
 }

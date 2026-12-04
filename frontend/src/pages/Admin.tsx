@@ -3,6 +3,7 @@ import { useSearchParams } from "react-router-dom";
 import AIModels from "./AIModels";
 import Backups from "./Backups";
 import FinalRoundSetup from "./FinalRoundSetup";
+import { ThemeBuilder } from "../components/ThemeBuilder";
 import { api } from "../api";
 import { useAuth } from "../auth";
 import { EmailTemplateEditor, type PlaceholderGroup } from "../components/EmailTemplateEditor";
@@ -11,7 +12,7 @@ import { ErrorNote, JobProgress, Modal, fmtDate } from "../components/ui";
 import type { Job, User } from "../types";
 import { FormFieldsEditor } from "../components/FormFields";
 
-const ADMIN_TABS = ["ai models", "extraction", "entry form", "final round", "settings", "email", "users", "jobs", "backups"] as const;
+const ADMIN_TABS = ["ai models", "extraction", "entry form", "final round", "settings", "email", "theme", "users", "jobs", "backups"] as const;
 type AdminTab = (typeof ADMIN_TABS)[number];
 
 export default function Admin() {
@@ -24,6 +25,7 @@ export default function Admin() {
       <div className="border-b border-line flex gap-1">{ADMIN_TABS.map((t) => <button key={t} className={`tab capitalize ${tab === t ? "tab-active" : ""}`} onClick={() => setSp({ tab: t.replaceAll(" ", "-") })}>{t === "ai models" ? "AI models" : t}</button>)}</div>
       {tab === "ai models" && <AIModels />}
       {tab === "entry form" && <FormFieldsEditor />}
+      {tab === "theme" && <ThemeBuilder eventLabel={EVENT_LABEL} />}
       {tab === "final round" && <FinalRoundSetup />}
       {tab === "settings" && <Settings />}{tab === "extraction" && <ExtractionSettings />}{tab === "email" && <EmailSettings />}{tab === "users" && <Users />}{tab === "jobs" && <Jobs />}{tab === "backups" && <Backups />}
     </div>
