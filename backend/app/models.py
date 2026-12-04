@@ -581,6 +581,9 @@ class SubmissionLink(Base):
     code_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     code_attempts: Mapped[int] = mapped_column(Integer, default=0)
     confirm_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # idea updates: the team may correct chosen fields of their original submission through the same link
+    edit_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    edited_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class SubmissionActivity(Base):

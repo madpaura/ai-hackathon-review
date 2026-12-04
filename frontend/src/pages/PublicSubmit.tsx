@@ -3,6 +3,11 @@ import { useParams } from "react-router-dom";
 import { api } from "../api";
 import { Markdown } from "../components/ui";
 
+interface UpdField { key: string; label: string; help: string; kind: string; options: string[]; required: boolean; limit: number; value: string; editable: boolean }
+interface Updates {
+  enabled: boolean; can_edit: boolean; reason: string; deadline: string; deadline_passed: boolean; values_hidden: boolean;
+  note_md: string; edited_at: string | null; fields: UpdField[];
+}
 interface Art { id: number; filename: string; size_bytes: number; uploaded_at: string; checks?: { level: string; message: string }[] }
 interface View {
   idea: { project_id: string; title: string; team: string; submitter_first_name: string; status: string };
@@ -14,6 +19,7 @@ interface View {
   locked: boolean; lock_after_submit: boolean; confirm_email: boolean;
   code_required: boolean; verified: boolean; email_hint: string; code_minutes: number; confirmation_to?: string;
   preview?: { link_exists: boolean; link_active: boolean; visits: number };
+  updates: Updates | null; changed?: string[];
 }
 
 const REASONS: Record<string, string> = {
@@ -97,8 +103,10 @@ export default function PublicSubmit({ preview = false }: { preview?: boolean })
   if (notFound) return <Shell><div className="card p-8 text-center"><h1 className="text-lg font-semibold">Link not valid</h1><p className="text-sm text-muted mt-2">{notFound}</p></div></Shell>;
   if (!v) return <Shell><p className="text-muted p-6">Loading…</p></Shell>;
 
-  const needCode = !preview && v.can_upload && v.code_required && !v.verified;
+  const canEdit = !!v.updates?.can_edit;
+  const needCode = !preview && (v.can_upload || canEdit) && v.code_required && !v.verified;
   const locked = preview || !v.can_upload || needCode;
+  const editLocked = preview || !canEdit || needCode;
   const required = ORDER.filter((k) => v.required[k]);
   const done = required.filter((k) => v.artifacts[k] || (k === "source" && v.repo_url) || (k === "video" && v.video_url));
   const ready = done.length === required.length;
@@ -140,7 +148,9 @@ export default function PublicSubmit({ preview = false }: { preview?: boolean })
         {msg && <div className="mt-4 rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800">{msg}</div>}
       </div>
 
-      {needCode && <CodeCard v={v} base={base} onVerified={(s) => { setSession(s); setErr(null); setMsg("Thanks, you can now upload and submit from this browser."); load(); }} />}
+      {needCode && <CodeCard v={v} base={base} onVerified={(s) => { setSession(s); setErr(null); setMsg(v.can_upload ? "Thanks, you can now upload and submit from this browser." : "Thanks, you can now update your idea from this browser."); load(); }} />}
+
+      {v.updates && <IdeaCard u={v.updates} base={base} session={session} disabled={editLocked} preview={preview} onSaved={(r) => { setV(r); setErr(null); }} onError={fail} />}
 
       <div className="card p-6">
         <Markdown>{v.guidelines_md}</Markdown>
@@ -175,6 +185,65 @@ export default function PublicSubmit({ preview = false }: { preview?: boolean })
             {busy ? "Submitting…" : v.submitted_at ? "Re-submit" : "Submit final entry"}</button>}
       </div>
     </Shell>
+  );
+}
+
+const UPDATE_REASONS: Record<string, string> = {
+  closed: "Updates to your idea are closed.", deadline_passed: "The deadline for updating your idea has passed.",
+  no_fields: "There is nothing to update right now.", closed_decided: "Updates are closed for this idea.",
+};
+
+/** The team's original submission, with the fields the organisers opened for changes editable. */
+function IdeaCard({ u, base, session, disabled, preview, onSaved, onError }: { u: Updates; base: string; session: string; disabled: boolean; preview: boolean; onSaved: (v: View) => void; onError: (e: unknown) => void }) {
+  const initial = useMemo(() => Object.fromEntries(u.fields.map((f) => [f.key, f.value])), [u]);
+  const [vals, setVals] = useState<Record<string, string>>(initial);
+  const [busy, setBusy] = useState(false);
+  const [saved, setSaved] = useState("");
+  useEffect(() => setVals(initial), [initial]);
+  const editable = u.fields.filter((f) => f.editable);
+  const dirty = editable.filter((f) => (vals[f.key] ?? "").trim() !== f.value.trim());
+  async function save() {
+    setBusy(true); setSaved("");
+    try {
+      const r = await call<View>("POST", `${base}/idea`, { values: Object.fromEntries(dirty.map((f) => [f.key, vals[f.key] ?? ""])) }, session);
+      onSaved(r);
+      setSaved(r.changed?.length ? `Saved: ${r.changed.join(", ")}.` : "No changes to save.");
+    } catch (e) { onError(e); } finally { setBusy(false); }
+  }
+  const input = (f: UpdField) => {
+    const p = { className: "input", disabled, value: vals[f.key] ?? "", maxLength: f.limit,
+      onChange: (e: { target: { value: string } }) => { setVals({ ...vals, [f.key]: e.target.value }); setSaved(""); } };
+    if (f.kind === "longtext") return <textarea {...p} rows={Math.min(10, Math.max(3, (vals[f.key] ?? "").split("\n").length + 1))} />;
+    if (f.kind === "choice") return <select {...p}><option value="">—</option>{f.options.map((o) => <option key={o}>{o}</option>)}</select>;
+    if (f.kind === "date") return <input {...p} type="date" />;
+    if (f.kind === "number") return <input {...p} inputMode="decimal" />;
+    return <input {...p} type={f.kind === "link" ? "url" : "text"} placeholder={f.kind === "link" ? "https://…" : ""} />;
+  };
+  return (
+    <div className="card p-6 space-y-4 border-brand-300">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="font-semibold text-lg">Your idea</div>
+        <div className="flex flex-wrap gap-2 text-sm">
+          {u.deadline && <span className={`chip px-3 py-1 ${u.deadline_passed ? "bg-rose-100 text-rose-800" : "bg-brand-50 text-brand-700"}`}>Update by {fmtWhen(u.deadline)}</span>}
+          {u.edited_at && <span className="chip px-3 py-1 bg-emerald-100 text-emerald-800">Last updated {fmtWhen(u.edited_at)}</span>}
+        </div>
+      </div>
+      {u.note_md && <Markdown>{u.note_md}</Markdown>}
+      {!u.can_edit && !preview && <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">{UPDATE_REASONS[u.reason] || "Updates are closed."}</div>}
+      {u.values_hidden ? (u.can_edit && <p className="text-sm text-muted">Enter the code we email you (above) to see and update your idea's details.</p>) : <>
+        {editable.length > 0 && u.can_edit && <p className="text-sm text-slate-600">You can change: {editable.map((f) => f.label).join(", ")}. The rest is shown as you submitted it.</p>}
+        <div className="space-y-4">{u.fields.map((f) => (
+          <div key={f.key}>
+            <div className="label">{f.label}{f.editable && f.required ? <span className="text-rose-600"> *</span> : null}{f.editable && u.can_edit ? <span className="chip bg-brand-50 text-brand-700 ml-2 normal-case">can change</span> : null}</div>
+            {f.editable && u.can_edit ? <>{input(f)}{f.help && <p className="text-xs text-muted mt-0.5">{f.help}</p>}</>
+              : <div className="text-sm whitespace-pre-wrap text-slate-700">{f.value || <span className="text-muted">—</span>}</div>}
+          </div>))}</div>
+        {u.can_edit && editable.length > 0 && <div className="flex items-center justify-end gap-3">
+          {saved && <span className="text-sm text-emerald-700">{saved}</span>}
+          {dirty.length > 0 && <span className="text-xs text-muted">{dirty.length} unsaved change(s)</span>}
+          <button className="btn-primary" disabled={disabled || busy || !dirty.length} onClick={save}>{busy ? "Saving…" : "Save changes"}</button></div>}
+      </>}
+    </div>
   );
 }
 

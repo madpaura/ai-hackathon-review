@@ -194,7 +194,7 @@ def preview_ideas(event: str = "", q: str = "", db: Session = Depends(get_db), _
         query = query.where(Idea.project_id.ilike(like) | Idea.ai_title.ilike(like) | Idea.employee_name.ilike(like)
                             | Idea.problem_statement.ilike(like))
     from ..state import PHASE2_STATES
-    want = "SHORTLISTED" if event in notify.INVITE_EVENTS else event
+    want = "SHORTLISTED" if event in notify.INVITE_EVENTS + notify.UPDATE_EVENTS else event
     rows = list(db.scalars(query.order_by(Idea.id).limit(400)))
     if notify.is_custom(event):  # custom emails go to final-round participants
         rows.sort(key=lambda i: (i.status not in PHASE2_STATES, i.id))

@@ -332,8 +332,18 @@ def assessments(idea_id: int, db: Session = Depends(get_db), _: User = Depends(g
             for a in rows]
 
 
+def _audit_text(e: AuditEvent, admin: bool) -> str:
+    if e.action == "idea_updates.change":  # the team corrected their submission
+        ch = (e.details or {}).get("changes") or {}
+        label = ((e.details or {}).get("labels") or {}).get
+        if not admin:
+            return "Team updated: " + ", ".join(label(k, k) for k in ch)
+        return "Team updated: " + "; ".join(f"{label(k, k)}: \"{o[:300]}\" → \"{n[:300]}\"" for k, (o, n) in ch.items())
+    return f"{e.action} {e.details or ''}"
+
+
 @router.get("/ideas/{idea_id}/timeline")
-def timeline(idea_id: int, db: Session = Depends(get_db), _: User = Depends(get_current_user)):
+def timeline(idea_id: int, db: Session = Depends(get_db), user: User = Depends(get_current_user)):
     idea = get_idea(db, idea_id)
     events = [{"type": "transition", "at": t.created_at.isoformat(), "actor": t.actor_name,
                "from": t.from_state, "to": t.to_state, "text": t.reason}
@@ -349,7 +359,7 @@ def timeline(idea_id: int, db: Session = Depends(get_db), _: User = Depends(get_
     events += [{"type": "comment", "at": c.created_at.isoformat(), "actor": c.user.username, "text": c.body[:200]}
                for c in db.scalars(select(Comment).where(Comment.idea_id == idea_id))]
     events += [{"type": "audit", "at": e.created_at.isoformat(), "actor": e.actor_name,
-                "text": f"{e.action} {e.details or ''}"}
+                "text": _audit_text(e, user.role == "admin")}
                for e in db.scalars(select(AuditEvent).where(AuditEvent.target == idea.project_id))]
     events += [{"type": "email", "at": (n.sent_at or n.created_at).isoformat(),
                 "actor": n.sent_by or n.created_by,

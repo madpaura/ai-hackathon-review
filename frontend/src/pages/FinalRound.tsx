@@ -211,10 +211,11 @@ interface LinkRow {
   idea_id: number; project_id: string; title: string; status: string; submitter: string; email: string; has_link: boolean;
   active: boolean; can_upload: boolean; reason: string; last_access_at: string | null; access_count: number;
   submitted_at: string | null; artifacts: Record<string, boolean>; locked: boolean; alerts: string[];
+  edit_enabled: boolean; can_edit: boolean; edit_reason: string; edited_at: string | null;
 }
 
 function Submissions({ onChange }: { onChange: () => void }) {
-  const [data, setData] = useState<{ portal_open: boolean; deadline: string; deadline_passed: boolean; require_email_code: boolean;
+  const [data, setData] = useState<{ updates?: { open: boolean; deadline: string; deadline_passed: boolean; fields: number }; portal_open: boolean; deadline: string; deadline_passed: boolean; require_email_code: boolean;
     lock_after_submit: boolean; proxy_hint: string; links: LinkRow[] } | null>(null);
   const [activityFor, setActivityFor] = useState<LinkRow | null>(null);
   const [sel, setSel] = useState<Set<number>>(new Set());
@@ -242,6 +243,8 @@ function Submissions({ onChange }: { onChange: () => void }) {
   const counts = { active: data.links.filter((l) => l.active).length, submitted: data.links.filter((l) => l.submitted_at).length, visited: data.links.filter((l) => l.access_count > 0).length };
   const reason: Record<string, string> = { open: "uploads open", portal_closed: "portal closed", link_inactive: "link not activated", deadline_passed: "deadline passed", no_link: "no link yet", closed_decided: "decided", submitted_locked: "submitted · locked" };
   const flagged = data.links.filter((l) => l.alerts.length).length;
+  const upd = data.updates;
+  const updReason: Record<string, string> = { open: "can update", not_enabled: "", closed: "updates closed", deadline_passed: "deadline passed", no_fields: "no fields chosen", closed_decided: "decided" };
   return (
     <div className="space-y-3 overflow-auto">
       <div className={`rounded-lg border px-3 py-2 text-sm flex flex-wrap gap-3 items-center ${data.portal_open ? "border-emerald-200 bg-emerald-50" : "border-amber-200 bg-amber-50"}`}>
@@ -253,6 +256,12 @@ function Submissions({ onChange }: { onChange: () => void }) {
         {flagged > 0 && <span className="chip bg-amber-100 text-amber-800">⚠ {flagged} link(s) to check</span>}
         <a className="underline text-brand-700 ml-auto" href={`${import.meta.env.BASE_URL.replace(/\/$/, "")}/admin?tab=final-round`}>Rules, deadline &amp; portal settings →</a>
       </div>
+      {upd && <div className={`rounded-lg border px-3 py-2 text-sm flex flex-wrap gap-3 items-center ${upd.open ? "border-emerald-200 bg-emerald-50" : "border-line bg-slate-50"}`}>
+        <b>Idea updates {upd.open ? "open" : "closed"}</b>
+        {upd.deadline && <span>Until {fmtDate(upd.deadline)}{upd.deadline_passed ? " (passed)" : ""}</span>}
+        <span>{data.links.filter((l) => l.edit_enabled).length} allowed · {data.links.filter((l) => l.edited_at).length} updated · {upd.fields} field(s) editable</span>
+        <a className="underline text-brand-700 ml-auto" href={`${import.meta.env.BASE_URL.replace(/\/$/, "")}/admin?tab=final-round`}>Fields, deadline &amp; open/close →</a>
+      </div>}
       {data.proxy_hint && <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">{data.proxy_hint}</div>}
       <div className="flex flex-wrap gap-2 items-center">
         <span className="text-sm text-muted">{sel.size} selected</span>
@@ -262,6 +271,12 @@ function Submissions({ onChange }: { onChange: () => void }) {
           onClick={() => act("/api/final-round/links/unlock", { ids }, (r) => `Unlocked ${r.updated} entr${r.updated === 1 ? "y" : "ies"} for changes.`)}>🔓 Unlock</button>
         <button className="btn-ghost" disabled={!sel.size} title="Queue a 'your submission link' email for each selected team (review in Email Outbox)"
           onClick={() => act("/api/final-round/invite", { ids }, (r) => `${r.queued} email(s) ${r.auto_send_job ? "being sent" : "queued in the Email Outbox"}${r.need_address ? `; ${r.need_address} need an address` : ""}.`)}>✉ Email submission links</button>
+        <span className="w-px h-5 bg-line mx-1" />
+        <button className="btn-ghost" disabled={!sel.size} title="Let the selected teams correct the chosen fields of their idea through their link"
+          onClick={() => act("/api/final-round/updates/enable", { ids, active: true }, (r) => `Idea updates allowed for ${r.updated} team(s).`)}>✎ Allow idea updates</button>
+        <button className="btn-ghost" disabled={!sel.size} onClick={() => act("/api/final-round/updates/enable", { ids, active: false }, (r) => `Idea updates stopped for ${r.updated} team(s).`)}>Stop updates</button>
+        <button className="btn-ghost" disabled={!sel.size} title="Queue a 'review and update your idea' email for each selected team that may update (review in Email Outbox)"
+          onClick={() => act("/api/final-round/updates/invite", { ids }, (r) => `${r.queued} update email(s) ${r.auto_send_job ? "being sent" : "queued in the Email Outbox"}${r.need_address ? `; ${r.need_address} need an address` : ""}${r.skipped ? `; ${r.skipped} skipped (updates not allowed for them)` : ""}.`)}>✉ Email update links</button>
         {isAdmin(user) && <button className="btn-ghost" title="Send an email you wrote (Admin > Email templates > Custom emails) to selected or all final participants"
           onClick={() => setMailOpen(true)}>✉ Custom email…</button>}
       </div>
@@ -272,7 +287,7 @@ function Submissions({ onChange }: { onChange: () => void }) {
         <table className="w-full text-sm">
           <thead><tr className="text-left text-xs text-muted border-b border-line">
             <th className="p-3 w-8"><input type="checkbox" checked={data.links.length > 0 && sel.size === data.links.length} onChange={(e) => setSel(e.target.checked ? new Set(data.links.map((l) => l.idea_id)) : new Set())} /></th>
-            <th>Idea</th><th>Status</th><th>Link</th><th>Visits</th><th>Source</th><th>Doc</th><th>Video</th><th>Submitted</th><th /></tr></thead>
+            <th>Idea</th><th>Status</th><th>Link</th><th>Updates</th><th>Visits</th><th>Source</th><th>Doc</th><th>Video</th><th>Submitted</th><th /></tr></thead>
           <tbody>{data.links.map((r) => (
             <tr key={r.idea_id} className="border-b border-line">
               <td className="p-3"><input type="checkbox" checked={sel.has(r.idea_id)} onChange={() => toggle(r.idea_id)} /></td>
@@ -282,6 +297,8 @@ function Submissions({ onChange }: { onChange: () => void }) {
                 {r.locked && <span className="chip bg-slate-100 text-slate-700 ml-1" title="Submitted and locked">🔒</span>}
                 <div className="text-muted mt-0.5">{reason[r.reason] || r.reason}</div>
                 {r.alerts.length > 0 && <button className="text-amber-700 mt-0.5 text-left hover:underline" title={r.alerts.join("\n")} onClick={() => setActivityFor(r)}>⚠ {r.alerts[0]}{r.alerts.length > 1 ? ` +${r.alerts.length - 1}` : ""}</button>}</td>
+              <td className="text-xs">{r.edit_enabled ? <span className={`chip ${r.can_edit ? "bg-emerald-100 text-emerald-800" : "bg-slate-100 text-slate-600"}`}>{r.can_edit ? "allowed" : updReason[r.edit_reason] || r.edit_reason}</span> : <span className="text-muted">—</span>}
+                {r.edited_at && <Link className="block text-brand-700 hover:underline mt-0.5" to={`/ideas/${r.idea_id}`} title="See what changed in the idea's timeline">updated {fmtDate(r.edited_at)}</Link>}</td>
               <td className="text-xs tabular-nums">{r.access_count}{r.last_access_at && <div className="text-muted">{fmtDate(r.last_access_at)}</div>}</td>
               {["source", "doc", "video"].map((k) => <td key={k} className="text-center">{r.artifacts[k] ? <span className="text-emerald-700">✓</span> : <span className="text-slate-300">—</span>}</td>)}
               <td className="text-xs">{r.submitted_at ? fmtDate(r.submitted_at) : <span className="text-muted">—</span>}</td>
@@ -293,7 +310,7 @@ function Submissions({ onChange }: { onChange: () => void }) {
                   onClick={() => act(`/api/final-round/links/${r.idea_id}/regenerate`, {}, () => `New link created for ${r.project_id}. The old link no longer works. Use Copy link or Email submission links to share it.`)}>↻</button>
               </td>
             </tr>))}
-            {data.links.length === 0 && <tr><td colSpan={10} className="p-6 text-center text-muted">No shortlisted ideas yet.</td></tr>}
+            {data.links.length === 0 && <tr><td colSpan={11} className="p-6 text-center text-muted">No shortlisted ideas yet.</td></tr>}
           </tbody>
         </table>
       </div>

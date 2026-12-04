@@ -17,7 +17,7 @@ from ..deps import get_idea
 from ..config import get_settings
 from ..models import Attachment, AuditEvent, Idea, SubmissionActivity, SubmissionLink, User, now
 from ..services import final_round as fr
-from ..services import guard, jobs, notify
+from ..services import guard, idea_updates, jobs, notify
 from ..state import PHASE2_STATES
 
 admin = APIRouter(prefix="/api/final-round", tags=["final-round"])
@@ -40,6 +40,7 @@ def put_config(body: dict, db: Session = Depends(get_db), user: User = Depends(r
 @admin.get("/links")
 def list_links(db: Session = Depends(get_db), _: User = Depends(require_reviewer)):
     cfg = fr.get_config(db)
+    ucfg = idea_updates.get_config(db)
     links = {lk.idea_id: lk for lk in db.scalars(select(SubmissionLink))}
     out = []
     flags = fr.alerts(db, [lk.id for lk in links.values()]) if links else {}
@@ -47,6 +48,7 @@ def list_links(db: Session = Depends(get_db), _: User = Depends(require_reviewer
         lk = links.get(idea.id)
         arts = fr.artifacts_of(db, idea)
         can, reason = fr.access_state(cfg, lk, idea) if lk else (False, "no_link")
+        can_edit, edit_reason = idea_updates.access_state(db, ucfg, lk, idea)
         out.append({"idea_id": idea.id, "project_id": idea.project_id, "title": idea.title, "status": idea.status,
                     "submitter": idea.employee_name, "email": idea.submitter_email,
                     "has_link": bool(lk), "active": bool(lk and lk.active), "can_upload": can, "reason": reason,
@@ -54,8 +56,12 @@ def list_links(db: Session = Depends(get_db), _: User = Depends(require_reviewer
                     "last_access_at": fr.iso(lk.last_access_at) if lk else None,
                     "access_count": lk.access_count if lk else 0,
                     "submitted_at": fr.iso(lk.submitted_at) if lk else None,
-                    "artifacts": {k: bool(v) for k, v in arts.items()}})
-    return {"portal_open": cfg["portal_open"], "deadline": cfg["deadline"], "deadline_passed": fr.deadline_passed(cfg),
+                    "artifacts": {k: bool(v) for k, v in arts.items()},
+                    "edit_enabled": bool(lk and lk.edit_enabled), "can_edit": can_edit, "edit_reason": edit_reason,
+                    "edited_at": fr.iso(lk.edited_at) if lk else None})
+    return {"updates": {"open": ucfg["open"], "deadline": ucfg["deadline"],
+                        "deadline_passed": idea_updates.deadline_passed(ucfg), "fields": len(ucfg["fields"])},
+            "portal_open": cfg["portal_open"], "deadline": cfg["deadline"], "deadline_passed": fr.deadline_passed(cfg),
             "require_email_code": cfg["require_email_code"], "lock_after_submit": cfg["lock_after_submit"],
             "proxy_hint": _proxy_hint(db), "links": out}
 
@@ -89,6 +95,60 @@ def activate(body: IdsIn, db: Session = Depends(get_db), user: User = Depends(re
             n += 1
     db.commit()
     return {"updated": n}
+
+
+# ---- idea updates: teams correct chosen fields of their submission ----
+@admin.get("/updates/config")
+def get_updates_config(db: Session = Depends(get_db), _: User = Depends(require_reviewer)):
+    return {"config": idea_updates.get_config(db),
+            "candidates": [{"key": f.key, "label": f.label, "kind": f.kind, "builtin": f.builtin,
+                            "team": f in idea_updates.TEAM_FIELDS} for f in idea_updates.candidates(db)],
+            "email_ready": notify.email_ready(db)}
+
+
+@admin.put("/updates/config")
+def put_updates_config(body: dict, db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    return idea_updates.save_config(db, body, user.username)
+
+
+@admin.post("/updates/enable")
+def enable_updates(body: IdsIn, db: Session = Depends(get_db), user: User = Depends(require_reviewer)):
+    """Let the selected teams (or stop them) update their idea through their link."""
+    n = 0
+    for iid in body.ids:
+        idea = db.get(Idea, iid)
+        if not idea or idea.status not in LINK_STATES:
+            continue
+        link, _ = fr.ensure_link(db, idea)  # a new link stays inactive for uploads
+        if link.edit_enabled != body.active:
+            link.edit_enabled = body.active
+            db.add(AuditEvent(actor_name=user.username, target=idea.project_id,
+                              action="idea_updates." + ("enable" if body.active else "disable")))
+            fr.log(db, link, "updates_on" if body.active else "updates_off", detail=f"by {user.username}")
+        n += 1
+    db.commit()
+    return {"updated": n}
+
+
+@admin.post("/updates/invite")
+def invite_updates(body: IdsIn, db: Session = Depends(get_db), user: User = Depends(require_reviewer)):
+    """Queue 'review and update your idea' emails (UPDATE_INVITE) for selected teams that may update."""
+    queued, need_addr, skipped = [], 0, 0
+    for iid in body.ids:
+        idea = db.get(Idea, iid)
+        link = db.scalar(select(SubmissionLink).where(SubmissionLink.idea_id == iid)) if idea else None
+        if not idea or idea.status not in LINK_STATES or not link or not link.edit_enabled:
+            skipped += 1
+            continue
+        n = notify.queue(db, idea, "UPDATE_INVITE", "", user.username, force=True)
+        if n:
+            queued.append(n)
+            need_addr += n.status == "needs_address"
+    db.commit()
+    job_id = None
+    if notify.auto_send_enabled(db) and (ids := [n.id for n in queued if n.status == "pending"]):
+        job_id = jobs.submit("email_send", {"ids": ids}, user.username).id
+    return {"queued": len(queued), "need_address": need_addr, "skipped": skipped, "auto_send_job": job_id}
 
 
 @admin.post("/links/unlock")
@@ -212,6 +272,21 @@ def _limit(db: Session, c: Ctx, *rules: tuple[str, object]) -> None:
         raise
 
 
+def _require_edit_open(db: Session, c: Ctx) -> None:
+    can, reason = idea_updates.access_state(db, idea_updates.get_config(db), c.link, c.idea)
+    if not can:
+        msg = {"not_enabled": "Updating your idea has not been opened for your team.",
+               "closed": "Updates to your idea are closed.", "deadline_passed": "The deadline for updating your idea has passed.",
+               "no_fields": "There is nothing to update right now.",
+               "closed_decided": "Updates are closed for this idea."}.get(reason, "Updates are closed.")
+        raise HTTPException(403, msg)
+
+
+def _can_change_something(db: Session, c: Ctx) -> bool:
+    return fr.access_state(c.cfg, c.link, c.idea)[0] or \
+        idea_updates.access_state(db, idea_updates.get_config(db), c.link, c.idea)[0]
+
+
 def _require_open(c: Ctx) -> None:
     can, reason = fr.access_state(c.cfg, c.link, c.idea)
     if not can:
@@ -256,6 +331,8 @@ def _view(db: Session, link: SubmissionLink, idea: Idea, cfg: dict, verified: bo
         "lock_after_submit": bool(cfg.get("lock_after_submit")), "confirm_email": bool(cfg.get("confirm_email")),
         "code_required": code, "verified": verified or not code,
         "email_hint": _email_hint(db, idea) if code else "", "code_minutes": fr.CODE_MINUTES,
+        "updates": idea_updates.view(db, idea_updates.get_config(db), link, idea, show_values=verified or not code)
+        if link.edit_enabled else None,
     }
 
 
@@ -275,7 +352,8 @@ def send_code(token: str, request: Request, db: Session = Depends(get_db)):
     c = _ctx(db, token, request)
     if not c.cfg.get("require_email_code"):
         raise HTTPException(400, "This portal does not use email codes.")
-    _require_open(c)
+    if not _can_change_something(db, c):
+        _require_open(c)  # explains why nothing can be changed
     ncfg = notify.get_config(db)
     to = notify.resolve_recipient(c.idea, ncfg)
     if not to:
@@ -284,7 +362,8 @@ def send_code(token: str, request: Request, db: Session = Depends(get_db)):
     code = fr.new_code(c.link)
     db.commit()  # don't hold the database while talking to the mail server
     first = (c.idea.employee_name or "").split(" ")[0] or "there"
-    body = (f"Hi {first},\n\nYour code for the final submission of **\"{c.idea.title}\"** ({c.idea.project_id}) is:\n\n"
+    what = "final submission" if fr.access_state(c.cfg, c.link, c.idea)[0] else "idea details"
+    body = (f"Hi {first},\n\nYour code for the {what} of **\"{c.idea.title}\"** ({c.idea.project_id}) is:\n\n"
             f"## {code}\n\nIt works for {fr.CODE_MINUTES} minutes. Do not share it.\n\n"
             "If you did not ask for this code, ignore this email and tell the organisers: "
             "someone else may have your team's submission link.\n\n"
@@ -439,4 +518,24 @@ def submit(token: str, request: Request, db: Session = Depends(get_db)):
     if note is not None and note.status == "pending":  # sent straight away, whatever the Outbox setting
         jobs.submit("email_send", {"ids": [note.id]}, f"submitter:{c.idea.project_id}")
         out["confirmation_to"] = fr.mask_email(note.to_email)
+    return out
+
+
+class UpdatesIn(BaseModel):
+    values: dict[str, str | None] = Field(max_length=60)
+
+
+@public.post("/{token}/idea")
+def update_idea(token: str, body: UpdatesIn, request: Request, db: Session = Depends(get_db)):
+    """The team saves changes to the fields they may update."""
+    c = _ctx(db, token, request)
+    _limit(db, c, ("write:ip", c.ip), ("write:link", c.link.id))
+    _require_edit_open(db, c)
+    _require_verified(c, request)
+    changed = idea_updates.apply(db, idea_updates.get_config(db), c.link, c.idea, body.values)
+    if changed:
+        fr.log(db, c.link, "idea_update", c.ip, c.ua, detail="changed " + ", ".join(changed))
+    db.commit()
+    out = _view(db, c.link, c.idea, c.cfg, True)
+    out["changed"] = changed
     return out

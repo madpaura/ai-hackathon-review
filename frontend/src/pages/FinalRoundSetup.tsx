@@ -120,6 +120,59 @@ export default function FinalRoundSetup() {
 
       <ErrorNote error={err} />{msg && <div className="text-sm text-emerald-700">{msg}</div>}
       <div className="flex justify-end"><button className="btn-primary" onClick={() => save()}>Save final round setup</button></div>
+
+      <IdeaUpdatesSetup />
+    </div>
+  );
+}
+
+interface UpdCfg { open: boolean; deadline: string; fields: string[]; note_md: string }
+interface Candidate { key: string; label: string; kind: string; builtin: boolean; team: boolean }
+
+/** Idea updates: which fields teams may correct, and when. Saved separately from the final-round setup. */
+function IdeaUpdatesSetup() {
+  const [cfg, setCfg] = useState<UpdCfg | null>(null);
+  const [cands, setCands] = useState<Candidate[]>([]);
+  const [err, setErr] = useState<string | null>(null);
+  const [msg, setMsg] = useState("");
+  useEffect(() => {
+    api.get<{ config: UpdCfg; candidates: Candidate[] }>("/api/final-round/updates/config")
+      .then((r) => { setCfg(r.config); setCands(r.candidates); }).catch(() => {});
+  }, []);
+  if (!cfg) return null;  // older server without idea updates
+  const set = (p: Partial<UpdCfg>) => setCfg({ ...cfg, ...p });
+  async function save(extra: Partial<UpdCfg> = {}) {
+    setErr(null); setMsg("");
+    try { setCfg(await api.put<UpdCfg>("/api/final-round/updates/config", { ...cfg, ...extra })); setMsg("Saved."); } catch (e) { setErr((e as Error).message); }
+  }
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const toggle = (k: string, on: boolean) => set({ fields: on ? [...cfg.fields, k] : cfg.fields.filter((x) => x !== k) });
+  return (
+    <div className={`card p-4 space-y-3 ${cfg.open ? "border-emerald-300" : ""}`}>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <div className="font-semibold">Idea updates are {cfg.open ? <span className="text-emerald-700">OPEN</span> : <span className="text-slate-500">CLOSED</span>}</div>
+          <p className="text-xs text-muted">Teams of selected ideas can correct parts of their original submission, such as who is on the team, through their final-round link.
+            A team can change the fields below only while updates are open <b>and</b> updates are allowed for their idea (Final Round → Submissions &amp; links){cfg.deadline ? ", until the deadline" : ""}.
+            This is separate from final uploads: updates work even while the portal is closed.</p>
+        </div>
+        <button className={cfg.open ? "btn-danger" : "btn-success"} onClick={() => save({ open: !cfg.open })}>{cfg.open ? "Close updates" : "Open updates"}</button>
+      </div>
+      <div className="grid md:grid-cols-3 gap-3">
+        <div><label className="label">Deadline ({tz})</label><input className="input" type="datetime-local" value={toLocalInput(cfg.deadline)} onChange={(e) => set({ deadline: fromLocalInput(e.target.value) })} />
+          {cfg.deadline && <p className="text-xs text-muted mt-0.5">{fmtDate(cfg.deadline)} · <button className="underline" onClick={() => set({ deadline: "" })}>clear</button></p>}</div>
+      </div>
+      <div><div className="label">Fields teams can change</div>
+        <div className="grid sm:grid-cols-2 md:grid-cols-3 gap-x-4 gap-y-1">{cands.map((c) => (
+          <label key={c.key} className="flex items-center gap-2 text-sm"><input type="checkbox" checked={cfg.fields.includes(c.key)} onChange={(e) => toggle(c.key, e.target.checked)} />
+            <span>{c.label}</span>{c.team ? <span className="text-[11px] text-muted">team</span> : null}</label>))}</div>
+        <p className="text-xs text-muted mt-1">Teams see their whole submission; only the ticked fields can be edited. Every change is kept in the idea's timeline with the value before and after.
+          Changing a question the AI reads does not rescore the idea by itself. Email address and Project ID can never be changed by teams.</p></div>
+      <div><label className="label">Message shown above the fields (Markdown)</label>
+        <textarea className="input" rows={3} value={cfg.note_md} onChange={(e) => set({ note_md: e.target.value })} /></div>
+      <p className="text-xs text-muted">Email teams their link from Final Round → Submissions &amp; links → ✉ Email update links. Edit the wording in <Link className="underline" to="/admin?tab=email">Admin → Email templates → Idea update link</Link>.</p>
+      <ErrorNote error={err} />{msg && <div className="text-sm text-emerald-700">{msg}</div>}
+      <div className="flex justify-end"><button className="btn-primary" onClick={() => save()}>Save idea updates</button></div>
     </div>
   );
 }
