@@ -74,6 +74,44 @@ def test_team_updates_allowed_fields(client, admin_headers):
     note = next(n for n in client.get(f"/api/notifications?idea_id={idea['id']}", headers=H).json() if n["event"] == "UPDATE_INVITE")
     assert P.rsplit("/", 1)[1] in note["body"] and "- Team members" in note["body"] and "01 Jan 2099, 18:00" in note["body"]
 
+    # saving changes emails the team what changed (at most once per 10 minutes; the next email catches up)
+    from datetime import timedelta
+    from app.db import SessionLocal
+    from app.models import AuditEvent, Notification
+
+    def received():
+        return [n for n in client.get(f"/api/notifications?idea_id={idea['id']}", headers=H).json() if n["event"] == "UPDATE_RECEIVED"]
+
+    def age_and_mark_sent():  # pretend earlier confirmations went out 11 minutes ago
+        with SessionLocal() as db:
+            for n in db.query(Notification).filter(Notification.event == "UPDATE_RECEIVED"):
+                n.status, n.created_at = "sent", n.created_at - timedelta(minutes=11)
+            for e in db.query(AuditEvent).filter(AuditEvent.action == "idea_updates.change"):
+                e.created_at = e.created_at - timedelta(minutes=11)
+            db.commit()
+
+    assert len(received()) == 1  # the saves above already sent one
+    age_and_mark_sent()
+    client.post(f"{P}/idea", json={"values": {"impact": "Saves 5 hours a week"}})
+    notes = received()
+    assert len(notes) == 2
+    conf = notes[0]
+    assert conf["subject"].startswith("Saved: changes to") and "| Impact" in conf["body"] and "Saves 5 hours a week" in conf["body"]
+    assert "did not make these changes" in conf["body"] and "Team members" not in conf["body"]  # only changes since the last one
+    client.post(f"{P}/idea", json={"values": {"impact": "Saves 6 hours a week"}})
+    assert len(received()) == 2  # throttled
+    age_and_mark_sent()
+    client.post(f"{P}/idea", json={"values": {"team_members": "Asha (E1)\nRavi (E2)\nMeera (E3)"}})
+    latest = received()[0]
+    assert latest["id"] != conf["id"] and "Saves 6 hours a week" in latest["body"] and "Meera (E3)" in latest["body"]
+    assert "Saves 5 hours" not in latest["body"]
+    # admins can switch it off
+    client.put("/api/final-round/updates/config", json={"confirm_email": False}, headers=H)
+    age_and_mark_sent()
+    client.post(f"{P}/idea", json={"values": {"impact": "Saves 7 hours a week"}})
+    assert len(received()) == 3
+    client.put("/api/final-round/updates/config", json={"confirm_email": True}, headers=H)
+
     # closing, a passed deadline or switching the idea off each stop changes
     client.put("/api/final-round/updates/config", json={"open": False}, headers=H)
     assert client.get(P).json()["updates"]["reason"] == "closed"

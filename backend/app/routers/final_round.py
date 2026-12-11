@@ -539,10 +539,19 @@ def update_idea(token: str, body: UpdatesIn, request: Request, db: Session = Dep
     _limit(db, c, ("write:ip", c.ip), ("write:link", c.link.id))
     _require_edit_open(db, c)
     _require_verified(c, request)
-    changed = idea_updates.apply(db, idea_updates.get_config(db), c.link, c.idea, body.values)
+    ucfg = idea_updates.get_config(db)
+    changed = idea_updates.apply(db, ucfg, c.link, c.idea, body.values)
+    note = None
     if changed:
         fr.log(db, c.link, "idea_update", c.ip, c.ua, detail="changed " + ", ".join(changed))
+        if ucfg.get("confirm_email") and idea_updates.confirmation_due(db, c.idea):
+            db.flush()  # the audit entry for this save must be in the email's summary
+            note = notify.queue(db, c.idea, "UPDATE_RECEIVED", "", f"submitter:{c.idea.project_id}", force=True)
     db.commit()
     out = _view(db, c.link, c.idea, c.cfg, True)
     out["changed"] = changed
+    out["confirmation_to"] = ""
+    if note is not None and note.status == "pending":  # sent straight away, whatever the Outbox setting
+        jobs.submit("email_send", {"ids": [note.id]}, f"submitter:{c.idea.project_id}")
+        out["confirmation_to"] = fr.mask_email(note.to_email)
     return out

@@ -32,7 +32,8 @@ PHASE2_EVENTS = ("WINNER", "FINALIST", "NOT_SELECTED")
 INVITE_EVENTS = ("FINAL_INVITE",)  # manual: "here is your submission link"
 SUBMIT_EVENTS = ("SUBMISSION_RECEIVED",)  # sent straight away when a team submits (Final round setting)
 UPDATE_EVENTS = ("UPDATE_INVITE",)  # manual: "review and update your idea" (Idea updates)
-ALL_EVENTS = PHASE1_EVENTS + INVITE_EVENTS + UPDATE_EVENTS + SUBMIT_EVENTS + PHASE2_EVENTS
+UPDATED_EVENTS = ("UPDATE_RECEIVED",)  # sent straight away when a team saves changes to their idea (Idea updates setting)
+ALL_EVENTS = PHASE1_EVENTS + INVITE_EVENTS + UPDATE_EVENTS + UPDATED_EVENTS + SUBMIT_EVENTS + PHASE2_EVENTS
 LINK_EVENTS = ("SHORTLISTED", "FINAL_INVITE", "UPDATE_INVITE", "SUBMISSION_RECEIVED")
 UNSENT = ("pending", "needs_address", "failed")
 EMAIL_RE = re.compile(r"^[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+$")
@@ -124,6 +125,20 @@ If you did not submit this, contact the organisers straight away.
 
 {{from_name}}""",
     },
+    "UPDATE_RECEIVED": {
+        "subject": "Saved: changes to \"{{title}}\" · {{hackathon_name}}",
+        "body": """Hi {{first_name}},
+
+We have saved the changes to the details of **"{{title}}"** ({{project_id}}).
+
+{{update_summary}}
+
+You can make further changes using the same link until updates close.
+
+If you did not make these changes, contact the organisers straight away.
+
+{{from_name}}""",
+    },
     "REJECTED": {
         "subject": "Update on your {{hackathon_name}} idea \"{{title}}\"",
         "body": """Hi {{first_name}},
@@ -192,6 +207,7 @@ EMAIL_PLACEHOLDERS: list[tuple[str, str]] = [
     ("update_fields", "List of the details teams can update (Idea update link email)"),
     ("update_deadline", "Deadline for idea updates"),
     ("update_deadline_line", "\"Please update by …\" line, or empty (Idea update link email)"),
+    ("update_summary", "The details the team changed, with the new values and the time (Update received email)"),
 ]
 PLACEHOLDERS = [k for k, _ in EMAIL_PLACEHOLDERS]
 # Every other idea field, by group. `internal` groups hold panel data: check before sending to submitters.
@@ -460,10 +476,11 @@ def context(idea: Idea, event: str, reason: str, cfg: dict, db: Session | None =
         "deadline_line": f"Please submit by {cfg['final_deadline']}.\n" if cfg.get("final_deadline") else "",
         "app_url": cfg.get("app_url") or "", "from_name": cfg.get("from_name") or "The review panel",
         "submission_link": "", "final_round_guide": "", "submission_summary": "", "after_submit_note": "",
-        "update_fields": "", "update_deadline": "", "update_deadline_line": "",
+        "update_fields": "", "update_deadline": "", "update_deadline_line": "", "update_summary": "",
     } | (_final_round_ctx(db, idea, event, cfg, preview) if db is not None and event in LINK_EVENTS else {}) \
       | (_submitted_ctx(db, idea) if db is not None and event in SUBMIT_EVENTS else {}) \
-      | (_update_ctx(db) if db is not None and event in UPDATE_EVENTS else {})
+      | (_update_ctx(db) if db is not None and event in UPDATE_EVENTS else {}) \
+      | (_updated_ctx(db, idea) if db is not None and event in UPDATED_EVENTS else {})
 
 
 _SUBMIT_KEYS = {"submission_summary", "after_submit_note"}
@@ -486,6 +503,18 @@ def _update_ctx(db: Session) -> dict[str, str]:
     deadline = _fmt_deadline(ucfg.get("deadline", ""))
     return {"update_fields": "\n".join(f"- {f.label}" for f in idea_updates.editable(db, ucfg)),
             "update_deadline": deadline, "update_deadline_line": f"Please make your changes by {deadline}.\n" if deadline else ""}
+
+
+_UPDATED_KEYS = {"update_summary"}
+
+
+def _updated_ctx(db: Session, idea: Idea) -> dict[str, str]:
+    """What the team changed since the last "Update received" email that went out."""
+    from . import idea_updates
+    last = db.scalar(select(Notification.created_at).where(
+        Notification.idea_id == idea.id, Notification.event.in_(UPDATED_EVENTS), Notification.status == "sent")
+        .order_by(Notification.created_at.desc()).limit(1))
+    return {"update_summary": idea_updates.changes_summary(db, idea, since=last)}
 
 
 _LINK_KEYS = {"submission_link", "final_round_guide"}  # only these need (and create) a submission link
@@ -629,6 +658,8 @@ def _build(db: Session, idea: Idea, event: str, reason: str, tpl: dict | None = 
         ctx |= _submitted_ctx(db, idea)
     if is_custom(event) and used & _UPDATE_KEYS:
         ctx |= _update_ctx(db)
+    if is_custom(event) and used & _UPDATED_KEYS:
+        ctx |= _updated_ctx(db, idea)
     extra = used - set(ctx)
     if extra:
         ctx |= idea_values(db, idea, extra)
@@ -675,8 +706,14 @@ def sample_idea(db: Session, event: str) -> Idea | None:
         return db.scalar(select(Idea).where(Idea.final_submitted_at.is_not(None)).order_by(Idea.id).limit(1)) \
             or db.scalar(select(Idea).where(Idea.final_decision == "SHORTLISTED").order_by(Idea.id).limit(1)) \
             or db.scalar(select(Idea).order_by(Idea.id).limit(1))
+    if event in UPDATED_EVENTS:
+        target = db.scalar(select(AuditEvent.target).where(AuditEvent.action == "idea_updates.change")
+                           .order_by(AuditEvent.id.desc()).limit(1))
+        found = db.scalar(select(Idea).where(Idea.project_id == target)) if target else None
+        if found:
+            return found
     col = Idea.final_verdict if event in PHASE2_EVENTS else Idea.final_decision
-    want = "SHORTLISTED" if event in INVITE_EVENTS + UPDATE_EVENTS else event
+    want = "SHORTLISTED" if event in INVITE_EVENTS + UPDATE_EVENTS + UPDATED_EVENTS else event
     return db.scalar(select(Idea).where(col == want).order_by(Idea.id).limit(1)) \
         or db.scalar(select(Idea).order_by(Idea.id).limit(1))
 
@@ -689,6 +726,8 @@ def _group(event: str) -> tuple[str, ...]:
         return SUBMIT_EVENTS
     if event in UPDATE_EVENTS:
         return UPDATE_EVENTS
+    if event in UPDATED_EVENTS:
+        return UPDATED_EVENTS
     return PHASE1_EVENTS if event in PHASE1_EVENTS else PHASE2_EVENTS
 
 

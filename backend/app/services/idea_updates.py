@@ -20,6 +20,7 @@ DEFAULT_CONFIG: dict = {
     "open": False,       # global switch: teams can change fields only while this is on
     "deadline": "",      # ISO 8601; after it, changes are refused
     "fields": ["team_name", "team_members"],  # keys teams may change
+    "confirm_email": True,  # email the team what they changed, straight away
     "note_md": "Please check the details of your idea below and correct anything that is out of date, "
                "for example who is on your team.",
 }
@@ -31,6 +32,8 @@ TEAM_FIELDS = [
 ]
 CLOSED_STATES = ("WITHDRAWN", "REJECTED", "NOT_SELECTED", "WINNER", "FINALIST")
 AUDIT_MAX = 4000  # characters of each old/new value kept in the audit log
+CONFIRM_EVERY = 600  # at most one "Update received" email per idea per 10 minutes
+SUMMARY_MAX = 600  # characters of each new value shown in that email
 
 
 def get_config(db: Session) -> dict:
@@ -50,6 +53,7 @@ def save_config(db: Session, data: dict, actor: str) -> dict:
         if k in data:
             cfg[k] = data[k]
     cfg["open"] = bool(cfg["open"])
+    cfg["confirm_email"] = bool(cfg["confirm_email"])
     if cfg["deadline"]:
         try:
             parse_deadline(cfg["deadline"])
@@ -67,7 +71,7 @@ def save_config(db: Session, data: dict, actor: str) -> dict:
     else:
         db.add(AppSetting(key="idea_updates", value=cfg))
     db.add(AuditEvent(actor_name=actor, action="idea_updates.config",
-                      details={k: cfg[k] for k in ("open", "deadline", "fields")}))
+                      details={k: cfg[k] for k in ("open", "deadline", "fields", "confirm_email")}))
     db.commit()
     return cfg
 
@@ -165,3 +169,47 @@ def apply(db: Session, cfg: dict, link: SubmissionLink, idea: Idea, values: dict
                           target=idea.project_id,
                           details={"changes": changes, "labels": {k: allowed[k].label for k in changes}}))
     return [allowed[k].label for k in changes]
+
+
+# ---------------- the "Update received" email ----------------
+def changes_summary(db: Session, idea: Idea, since=None) -> str:
+    """Markdown list of the fields the team changed (after `since`), each with its latest value and the time."""
+    from sqlalchemy import select
+    from .final_round import _aware, _md_cell
+    q = select(AuditEvent).where(AuditEvent.action == "idea_updates.change", AuditEvent.target == idea.project_id)
+    if since is not None:
+        q = q.where(AuditEvent.created_at > since)
+    latest: dict[str, tuple[str, str]] = {}  # key -> (label, new value), in the order first changed
+    when = None
+    for ev in db.scalars(q.order_by(AuditEvent.id)):
+        d = ev.details or {}
+        for k, (_, new) in (d.get("changes") or {}).items():
+            latest[k] = ((d.get("labels") or {}).get(k, k), new)
+        when = ev.created_at
+    if not latest:
+        return "No changes have been recorded yet."
+    lines = []
+    for label, new in latest.values():
+        v = (new or "").strip()
+        v = v if len(v) <= SUMMARY_MAX else v[:SUMMARY_MAX].rstrip() + "…"
+        lines.append(f"| {_md_cell(label)} | {_md_cell(v.replace(chr(10), '; ')) if v else '*(cleared)*'} |")
+    when = _aware(when)
+    cfg_deadline = parse_deadline(get_config(db).get("deadline", ""))
+    if cfg_deadline:
+        when = when.astimezone(cfg_deadline.tzinfo)
+    off = when.strftime("%z")
+    stamp = when.strftime("%d %b %Y, %H:%M") + (f" (UTC{off[:3]}:{off[3:]})" if off else " UTC")
+    return "| Detail | New value |\n|---|---|\n" + "\n".join(lines) + f"\n\nSaved on {stamp}."
+
+
+def confirmation_due(db: Session, idea: Idea) -> bool:
+    """False when an "Update received" email was queued for this idea in the last CONFIRM_EVERY seconds.
+    Changes made in between are not lost: the next email lists everything since the last one sent."""
+    from sqlalchemy import select
+    from .final_round import _aware
+    from .notify import UPDATED_EVENTS
+    from ..models import Notification
+    last = db.scalar(select(Notification.created_at).where(
+        Notification.idea_id == idea.id, Notification.event.in_(UPDATED_EVENTS),
+        Notification.status != "cancelled").order_by(Notification.created_at.desc()).limit(1))
+    return not last or (now() - _aware(last)).total_seconds() >= CONFIRM_EVERY

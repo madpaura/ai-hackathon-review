@@ -299,7 +299,8 @@ function IdeaCard({ u, base, session, disabled, preview, onSaved, onError }: { u
     try {
       const r = await call<View>("POST", `${base}/idea`, { values: Object.fromEntries(dirty.map((f) => [f.key, vals[f.key] ?? ""])) }, session);
       onSaved(r);
-      setSaved(r.changed?.length ? `Saved: ${r.changed.join(", ")}.` : "No changes to save.");
+      setSaved(r.changed?.length ? `Saved: ${r.changed.join(", ")}.` + (r.confirmation_to ? ` A confirmation email is on its way to ${r.confirmation_to}.` : "")
+        : "No changes to save.");
     } catch (e) { onError(e); } finally { setBusy(false); }
   }
   const input = (f: UpdField) => {

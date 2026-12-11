@@ -200,6 +200,9 @@ def preview_ideas(event: str = "", q: str = "", db: Session = Depends(get_db), _
         rows.sort(key=lambda i: (i.status not in PHASE2_STATES, i.id))
     elif event in notify.SUBMIT_EVENTS:  # teams that have submitted
         rows.sort(key=lambda i: (i.final_submitted_at is None, i.status not in PHASE2_STATES, i.id))
+    elif event in notify.UPDATED_EVENTS:  # teams that have changed their idea
+        edited = set(db.scalars(select(AuditEvent.target).where(AuditEvent.action == "idea_updates.change")))
+        rows.sort(key=lambda i: (i.project_id not in edited, i.id))
     else:
         rows.sort(key=lambda i: (want not in (i.final_decision, i.final_verdict), i.id))
     return [{"id": i.id, "project_id": i.project_id, "title": i.title[:120],
