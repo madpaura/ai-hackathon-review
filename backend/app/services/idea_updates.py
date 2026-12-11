@@ -32,7 +32,6 @@ TEAM_FIELDS = [
 ]
 CLOSED_STATES = ("WITHDRAWN", "REJECTED", "NOT_SELECTED", "WINNER", "FINALIST")
 AUDIT_MAX = 4000  # characters of each old/new value kept in the audit log
-CONFIRM_EVERY = 600  # at most one "Update received" email per idea per 10 minutes
 SUMMARY_MAX = 600  # characters of each new value shown in that email
 
 
@@ -201,15 +200,3 @@ def changes_summary(db: Session, idea: Idea, since=None) -> str:
     stamp = when.strftime("%d %b %Y, %H:%M") + (f" (UTC{off[:3]}:{off[3:]})" if off else " UTC")
     return "| Detail | New value |\n|---|---|\n" + "\n".join(lines) + f"\n\nSaved on {stamp}."
 
-
-def confirmation_due(db: Session, idea: Idea) -> bool:
-    """False when an "Update received" email was queued for this idea in the last CONFIRM_EVERY seconds.
-    Changes made in between are not lost: the next email lists everything since the last one sent."""
-    from sqlalchemy import select
-    from .final_round import _aware
-    from .notify import UPDATED_EVENTS
-    from ..models import Notification
-    last = db.scalar(select(Notification.created_at).where(
-        Notification.idea_id == idea.id, Notification.event.in_(UPDATED_EVENTS),
-        Notification.status != "cancelled").order_by(Notification.created_at.desc()).limit(1))
-    return not last or (now() - _aware(last)).total_seconds() >= CONFIRM_EVERY

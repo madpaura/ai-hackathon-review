@@ -1,4 +1,4 @@
-import type { ColDef, ICellRendererParams } from "ag-grid-community";
+import type { ColDef, GridApi, ICellRendererParams } from "ag-grid-community";
 import { themeQuartz } from "ag-grid-community";
 import { AgGridReact } from "ag-grid-react";
 import { refColumns, useReferenceFields } from "../components/Reference";
@@ -7,6 +7,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { api } from "../api";
 import { canReview, isAdmin, useAuth } from "../auth";
 import { CustomEmailDialog } from "../components/CustomEmailDialog";
+import { ColumnChooser, type ColumnPreset } from "../components/GridViews";
 import { ErrorNote, JobProgress, Modal, ScoreBar, StatusBadge, fmtDate, useJob } from "../components/ui";
 import type { Criterion, IdeaRow } from "../types";
 
@@ -214,105 +215,171 @@ interface LinkRow {
   edit_enabled: boolean; can_edit: boolean; edit_reason: string; edited_at: string | null;
 }
 
+const subsTheme = themeQuartz.withParams({ fontSize: 13, headerFontSize: 12, rowHeight: 44, headerHeight: 36, accentColor: "#2952d9", borderColor: "#e2e8f0" });
+const PORTAL_REASON: Record<string, string> = { open: "uploads open", portal_closed: "portal closed", link_inactive: "link not activated", deadline_passed: "deadline passed", no_link: "no link yet", closed_decided: "decided", submitted_locked: "submitted · locked" };
+const UPD_REASON: Record<string, string> = { open: "can update", not_enabled: "", closed: "updates closed", deadline_passed: "deadline passed", no_fields: "no fields chosen", closed_decided: "decided" };
+const linkState = (r: LinkRow) => (r.active ? "active" : r.has_link ? "inactive" : "not created");
+const updState = (r: LinkRow) => (r.edit_enabled ? (r.can_edit ? "allowed" : UPD_REASON[r.edit_reason] || r.edit_reason) : "");
+const SUB_QUICK: { key: string; label: string; test: (r: LinkRow) => boolean }[] = [
+  { key: "all", label: "All", test: () => true },
+  { key: "active", label: "Link active", test: (r) => r.active },
+  { key: "inactive", label: "Not activated", test: (r) => !r.active },
+  { key: "visited", label: "Visited", test: (r) => r.access_count > 0 },
+  { key: "not_visited", label: "Not visited", test: (r) => r.access_count === 0 },
+  { key: "submitted", label: "Submitted", test: (r) => !!r.submitted_at },
+  { key: "not_submitted", label: "Not submitted", test: (r) => !r.submitted_at },
+  { key: "locked", label: "Locked", test: (r) => r.locked },
+  { key: "upd_allowed", label: "Updates allowed", test: (r) => r.edit_enabled },
+  { key: "updated", label: "Updated idea", test: (r) => !!r.edited_at },
+  { key: "flagged", label: "⚠ To check", test: (r) => r.alerts.length > 0 },
+];
+const SUB_LOCKED = ["project_id", "title"];
+const SUB_PRESETS: ColumnPreset[] = [
+  { key: "default", label: "Default", hint: "Link, updates, visits, files and submission", cols: ["status", "link", "updates", "edited_at", "access_count", "source", "doc", "video", "submitted_at", "actions"] },
+  { key: "all", label: "All columns", hint: "Show everything", cols: "all" },
+];
+
 function Submissions({ onChange }: { onChange: () => void }) {
   const [data, setData] = useState<{ updates?: { open: boolean; deadline: string; deadline_passed: boolean; fields: number }; portal_open: boolean; deadline: string; deadline_passed: boolean; require_email_code: boolean;
     lock_after_submit: boolean; proxy_hint: string; links: LinkRow[] } | null>(null);
   const [activityFor, setActivityFor] = useState<LinkRow | null>(null);
-  const [sel, setSel] = useState<Set<number>>(new Set());
+  const [sel, setSel] = useState<number[]>([]);
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const [copied, setCopied] = useState<number | null>(null);
   const [mailOpen, setMailOpen] = useState(false);
+  const [search, setSearch] = useState("");
+  const [quick, setQuick] = useState("all");
+  const [gridApi, setGridApi] = useState<GridApi<LinkRow> | null>(null);
   const { user } = useAuth();
   const load = useCallback(() => api.get<NonNullable<typeof data>>("/api/final-round/links").then(setData).catch((e) => setErr(e.message)), []);
   useEffect(() => { load(); }, [load]);
-  if (!data) return null;
-  const ids = [...sel];
-  const toggle = (id: number) => setSel((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
-  async function act(path: string, body: object, done: (r: Record<string, number>) => string) {
+  const links = useMemo(() => data?.links ?? [], [data]);
+  const shown = useMemo(() => links.filter((SUB_QUICK.find((q) => q.key === quick) ?? SUB_QUICK[0]).test), [links, quick]);
+  const counts = useMemo(() => Object.fromEntries(SUB_QUICK.map((q) => [q.key, links.filter(q.test).length])), [links]);
+
+  const act = useCallback(async (path: string, body: object, done: (r: Record<string, number>) => string) => {
     setErr(null); setMsg("");
     try { const r = await api.post<Record<string, number>>(path, body); setMsg(done(r)); load(); onChange(); } catch (e) { setErr((e as Error).message); }
-  }
-  async function copy(r: LinkRow) {
+  }, [load, onChange]);
+  const copy = useCallback(async (r: LinkRow) => {
     const { url } = await api.get<{ url: string }>(`/api/final-round/links/${r.idea_id}`);
     const full = url.startsWith("/") ? window.location.origin + import.meta.env.BASE_URL.replace(/\/$/, "") + url : url;
     try { await navigator.clipboard.writeText(full); setCopied(r.idea_id); setTimeout(() => setCopied(null), 1500); }
     catch { setMsg(`Link for ${r.project_id}: ${full}`); }
     load();
-  }
-  const counts = { active: data.links.filter((l) => l.active).length, submitted: data.links.filter((l) => l.submitted_at).length, visited: data.links.filter((l) => l.access_count > 0).length };
-  const reason: Record<string, string> = { open: "uploads open", portal_closed: "portal closed", link_inactive: "link not activated", deadline_passed: "deadline passed", no_link: "no link yet", closed_decided: "decided", submitted_locked: "submitted · locked" };
-  const flagged = data.links.filter((l) => l.alerts.length).length;
+  }, [load]);
+  const regenerate = useCallback((r: LinkRow) => act(`/api/final-round/links/${r.idea_id}/regenerate`, {},
+    () => `New link created for ${r.project_id}. The old link no longer works. Use Copy link or Email submission links to share it.`), [act]);
+
+  const yesNo = (k: string) => ({ colId: k, headerName: k === "doc" ? "Doc" : k === "source" ? "Source" : "Video", initialWidth: 85,
+    valueGetter: (p: { data?: LinkRow }) => (p.data?.artifacts[k] ? "yes" : "no"),
+    cellRenderer: (p: ICellRendererParams<LinkRow>) => (p.value === "yes" ? <span className="text-emerald-700">✓</span> : <span className="text-slate-300">—</span>),
+    cellClass: "text-center" }) as ColDef<LinkRow>;
+  const dateCol = (field: keyof LinkRow, headerName: string, extra: Partial<ColDef<LinkRow>> = {}): ColDef<LinkRow> => ({
+    field, headerName, initialWidth: 160, filter: "agDateColumnFilter",
+    filterValueGetter: (p) => { const v = p.data?.[field] as string | null; return v ? new Date(v.endsWith("Z") || v.includes("+") ? v : v + "Z") : null; },
+    valueFormatter: (p) => fmtDate(p.value) || "—", ...extra });
+
+  const cols = useMemo<ColDef<LinkRow>[]>(() => [
+    { field: "project_id", headerName: "ID", initialWidth: 110, initialPinned: "left", initialSort: "asc" },
+    { field: "title", headerName: "Idea", initialWidth: 280, initialPinned: "left", tooltipField: "title",
+      cellRenderer: (p: ICellRendererParams<LinkRow>) => <Link className="text-brand-700 font-medium" to={`/ideas/${p.data?.idea_id}`}>{p.value}</Link> },
+    { field: "submitter", headerName: "Submitter", initialWidth: 150 },
+    { field: "email", headerName: "Email", initialWidth: 200, initialHide: true },
+    { field: "status", initialWidth: 160, cellRenderer: (p: ICellRendererParams<LinkRow>) => <StatusBadge status={p.value} /> },
+    { colId: "link", headerName: "Link", initialWidth: 230, valueGetter: (p) => (p.data ? `${linkState(p.data)}${p.data.locked ? " · locked" : ""} · ${PORTAL_REASON[p.data.reason] || p.data.reason}` : ""),
+      cellRenderer: (p: ICellRendererParams<LinkRow>) => { const r = p.data!; return (
+        <span className="flex items-center gap-1 text-xs">
+          <span className={`chip ${r.active ? "bg-emerald-100 text-emerald-800" : "bg-slate-100 text-slate-600"}`}>{linkState(r)}</span>
+          {r.locked && <span className="chip bg-slate-100 text-slate-700" title="Submitted and locked">🔒</span>}
+          <span className="text-muted truncate">{PORTAL_REASON[r.reason] || r.reason}</span>
+        </span>); } },
+    { colId: "alerts", headerName: "Alerts", initialWidth: 180, valueGetter: (p) => p.data?.alerts.join("; ") || "",
+      cellRenderer: (p: ICellRendererParams<LinkRow>) => p.data?.alerts.length ? <button className="text-amber-700 text-xs hover:underline truncate" title={p.data.alerts.join("\n")}
+        onClick={() => setActivityFor(p.data!)}>⚠ {p.data.alerts[0]}{p.data.alerts.length > 1 ? ` +${p.data.alerts.length - 1}` : ""}</button> : null },
+    { colId: "updates", headerName: "Updates", initialWidth: 140, valueGetter: (p) => (p.data ? updState(p.data) : ""),
+      cellRenderer: (p: ICellRendererParams<LinkRow>) => p.value ? <span className={`chip text-xs ${p.data?.can_edit ? "bg-emerald-100 text-emerald-800" : "bg-slate-100 text-slate-600"}`}>{p.value}</span> : <span className="text-muted">—</span> },
+    dateCol("edited_at", "Last update", { cellRenderer: (p: ICellRendererParams<LinkRow>) => p.value
+      ? <button className="text-brand-700 hover:underline text-xs" title="See what changed" onClick={() => setActivityFor(p.data!)}>{fmtDate(p.value)}</button> : <span className="text-muted">—</span> }),
+    { field: "access_count", headerName: "Visits", initialWidth: 90, filter: "agNumberColumnFilter", cellClass: "tabular-nums" },
+    dateCol("last_access_at", "Last visit"),
+    yesNo("source"), yesNo("doc"), yesNo("video"),
+    dateCol("submitted_at", "Submitted"),
+    { colId: "actions", headerName: "", initialWidth: 330, initialPinned: "right", sortable: false, filter: false, resizable: false,
+      cellRenderer: (p: ICellRendererParams<LinkRow>) => { const r = p.data!; return (
+        <span className="whitespace-nowrap">
+          <Link className="btn-ghost" to={`/final/preview/${r.idea_id}`} target="_blank" rel="noreferrer" title="See the team's page exactly as they will (read-only; doesn't count as a visit)">Preview</Link>
+          <button className="btn-ghost ml-1" disabled={!r.has_link} title="Who opened the link, from where, and what they did" onClick={() => setActivityFor(r)}>Activity</button>
+          <button className="btn-ghost ml-1" onClick={() => copy(r)}>{copied === r.idea_id ? "Copied ✓" : "Copy link"}</button>
+          <button className="btn-ghost ml-1" title="Create a new link. The old one stops working immediately." onClick={() => regenerate(r)}>↻</button>
+        </span>); } },
+  ], [copied, copy, regenerate]);
+  const defaultColDef = useMemo<ColDef>(() => ({ sortable: true, filter: true, resizable: true }), []);
+
+  if (!data) return null;
+  const ids = sel;
   const upd = data.updates;
-  const updReason: Record<string, string> = { open: "can update", not_enabled: "", closed: "updates closed", deadline_passed: "deadline passed", no_fields: "no fields chosen", closed_decided: "decided" };
   return (
-    <div className="space-y-3 overflow-auto">
+    <div className="flex flex-col flex-1 min-h-0 gap-3">
       <div className={`rounded-lg border px-3 py-2 text-sm flex flex-wrap gap-3 items-center ${data.portal_open ? "border-emerald-200 bg-emerald-50" : "border-amber-200 bg-amber-50"}`}>
         <b>Portal {data.portal_open ? "open" : "closed"}</b>
         {data.deadline && <span>Deadline {fmtDate(data.deadline)}{data.deadline_passed ? " (passed)" : ""}</span>}
-        <span>{counts.active}/{data.links.length} links active · {counts.visited} visited · {counts.submitted} submitted</span>
+        <span>{counts.active}/{links.length} links active · {counts.visited} visited · {counts.submitted} submitted</span>
         {data.require_email_code && <span className="chip bg-brand-50 text-brand-700" title="Changes need a 6-digit code emailed to the idea's address">email code on</span>}
         {data.lock_after_submit && <span className="chip bg-slate-100 text-slate-700" title="Submitting locks a team's entry until you unlock it">lock on submit</span>}
-        {flagged > 0 && <span className="chip bg-amber-100 text-amber-800">⚠ {flagged} link(s) to check</span>}
+        {counts.flagged > 0 && <button className="chip bg-amber-100 text-amber-800" onClick={() => setQuick("flagged")}>⚠ {counts.flagged} link(s) to check</button>}
         <a className="underline text-brand-700 ml-auto" href={`${import.meta.env.BASE_URL.replace(/\/$/, "")}/admin?tab=final-round`}>Rules, deadline &amp; portal settings →</a>
       </div>
       {upd && <div className={`rounded-lg border px-3 py-2 text-sm flex flex-wrap gap-3 items-center ${upd.open ? "border-emerald-200 bg-emerald-50" : "border-line bg-slate-50"}`}>
         <b>Idea updates {upd.open ? "open" : "closed"}</b>
         {upd.deadline && <span>Until {fmtDate(upd.deadline)}{upd.deadline_passed ? " (passed)" : ""}</span>}
-        <span>{data.links.filter((l) => l.edit_enabled).length} allowed · {data.links.filter((l) => l.edited_at).length} updated · {upd.fields} field(s) editable</span>
+        <span>{counts.upd_allowed} allowed · {counts.updated} updated · {upd.fields} field(s) editable</span>
         <a className="underline text-brand-700 ml-auto" href={`${import.meta.env.BASE_URL.replace(/\/$/, "")}/admin?tab=final-round`}>Fields, deadline &amp; open/close →</a>
       </div>}
       {data.proxy_hint && <div className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-900">{data.proxy_hint}</div>}
+      <div className="flex items-center justify-between gap-2 flex-wrap">
+        <div className="flex gap-1.5 flex-wrap">
+          {SUB_QUICK.filter((q) => q.key === "all" || q.key === quick || counts[q.key] > 0).map((q) => (
+            <button key={q.key} onClick={() => setQuick(q.key)}
+              className={`chip border px-2.5 py-1 ${quick === q.key ? "bg-brand-600 text-white border-brand-600" : "bg-white border-line text-slate-700 hover:bg-slate-50"}`}>
+              {q.label} <span className="ml-1 opacity-70">{counts[q.key]}</span>
+            </button>))}
+        </div>
+        <div className="flex items-center gap-2">
+          <input className="input w-56" placeholder="Search all columns…" value={search} onChange={(e) => setSearch(e.target.value)} />
+          <ColumnChooser gridApi={gridApi} presets={SUB_PRESETS} locked={SUB_LOCKED} />
+        </div>
+      </div>
       <div className="flex flex-wrap gap-2 items-center">
-        <span className="text-sm text-muted">{sel.size} selected</span>
-        <button className="btn-success" disabled={!sel.size} onClick={() => act("/api/final-round/links/activate", { ids, active: true }, (r) => `Activated ${r.updated} link(s).`)}>Activate links</button>
-        <button className="btn-ghost" disabled={!sel.size} onClick={() => act("/api/final-round/links/activate", { ids, active: false }, (r) => `Deactivated ${r.updated} link(s).`)}>Deactivate</button>
-        <button className="btn-ghost" disabled={!sel.size} title="Let teams that submitted (and were locked) change their entry again"
+        <span className="text-sm text-muted">{sel.length} selected</span>
+        <button className="btn-success" disabled={!sel.length} onClick={() => act("/api/final-round/links/activate", { ids, active: true }, (r) => `Activated ${r.updated} link(s).`)}>Activate links</button>
+        <button className="btn-ghost" disabled={!sel.length} onClick={() => act("/api/final-round/links/activate", { ids, active: false }, (r) => `Deactivated ${r.updated} link(s).`)}>Deactivate</button>
+        <button className="btn-ghost" disabled={!sel.length} title="Let teams that submitted (and were locked) change their entry again"
           onClick={() => act("/api/final-round/links/unlock", { ids }, (r) => `Unlocked ${r.updated} entr${r.updated === 1 ? "y" : "ies"} for changes.`)}>🔓 Unlock</button>
-        <button className="btn-ghost" disabled={!sel.size} title="Queue a 'your submission link' email for each selected team (review in Email Outbox)"
+        <button className="btn-ghost" disabled={!sel.length} title="Queue a 'your submission link' email for each selected team (review in Email Outbox)"
           onClick={() => act("/api/final-round/invite", { ids }, (r) => `${r.queued} email(s) ${r.auto_send_job ? "being sent" : "queued in the Email Outbox"}${r.need_address ? `; ${r.need_address} need an address` : ""}.`)}>✉ Email submission links</button>
         <span className="w-px h-5 bg-line mx-1" />
-        <button className="btn-ghost" disabled={!sel.size} title="Let the selected teams correct the chosen fields of their idea through their link"
+        <button className="btn-ghost" disabled={!sel.length} title="Let the selected teams correct the chosen fields of their idea through their link"
           onClick={() => act("/api/final-round/updates/enable", { ids, active: true }, (r) => `Idea updates allowed for ${r.updated} team(s).`)}>✎ Allow idea updates</button>
-        <button className="btn-ghost" disabled={!sel.size} onClick={() => act("/api/final-round/updates/enable", { ids, active: false }, (r) => `Idea updates stopped for ${r.updated} team(s).`)}>Stop updates</button>
-        <button className="btn-ghost" disabled={!sel.size} title="Queue a 'review and update your idea' email for each selected team that may update (review in Email Outbox)"
+        <button className="btn-ghost" disabled={!sel.length} onClick={() => act("/api/final-round/updates/enable", { ids, active: false }, (r) => `Idea updates stopped for ${r.updated} team(s).`)}>Stop updates</button>
+        <button className="btn-ghost" disabled={!sel.length} title="Queue a 'review and update your idea' email for each selected team that may update (review in Email Outbox)"
           onClick={() => act("/api/final-round/updates/invite", { ids }, (r) => `${r.queued} update email(s) ${r.auto_send_job ? "being sent" : "queued in the Email Outbox"}${r.need_address ? `; ${r.need_address} need an address` : ""}${r.skipped ? `; ${r.skipped} skipped (updates not allowed for them)` : ""}.`)}>✉ Email update links</button>
         {isAdmin(user) && <button className="btn-ghost" title="Send an email you wrote (Admin > Email templates > Custom emails) to selected or all final participants"
           onClick={() => setMailOpen(true)}>✉ Custom email…</button>}
+        {sel.length > 0 && <button className="btn-ghost" onClick={() => gridApi?.deselectAll()}>Clear</button>}
       </div>
       {mailOpen && <CustomEmailDialog selected={ids} onClose={() => setMailOpen(false)}
         onDone={(m) => { setMailOpen(false); setErr(null); setMsg(m); }} />}
       <ErrorNote error={err} />{msg && <div className="text-sm text-emerald-700 break-all">{msg}</div>}
-      <div className="card overflow-x-auto">
-        <table className="w-full text-sm">
-          <thead><tr className="text-left text-xs text-muted border-b border-line">
-            <th className="p-3 w-8"><input type="checkbox" checked={data.links.length > 0 && sel.size === data.links.length} onChange={(e) => setSel(e.target.checked ? new Set(data.links.map((l) => l.idea_id)) : new Set())} /></th>
-            <th>Idea</th><th>Status</th><th>Link</th><th>Updates</th><th>Visits</th><th>Source</th><th>Doc</th><th>Video</th><th>Submitted</th><th /></tr></thead>
-          <tbody>{data.links.map((r) => (
-            <tr key={r.idea_id} className="border-b border-line">
-              <td className="p-3"><input type="checkbox" checked={sel.has(r.idea_id)} onChange={() => toggle(r.idea_id)} /></td>
-              <td className="py-2 pr-3"><Link className="text-brand-700 font-medium" to={`/ideas/${r.idea_id}`}>{r.title}</Link><div className="text-xs text-muted">{r.project_id} · {r.submitter}{r.email ? ` · ${r.email}` : ""}</div></td>
-              <td><StatusBadge status={r.status} /></td>
-              <td className="text-xs"><span className={`chip ${r.active ? "bg-emerald-100 text-emerald-800" : "bg-slate-100 text-slate-600"}`}>{r.active ? "active" : r.has_link ? "inactive" : "not created"}</span>
-                {r.locked && <span className="chip bg-slate-100 text-slate-700 ml-1" title="Submitted and locked">🔒</span>}
-                <div className="text-muted mt-0.5">{reason[r.reason] || r.reason}</div>
-                {r.alerts.length > 0 && <button className="text-amber-700 mt-0.5 text-left hover:underline" title={r.alerts.join("\n")} onClick={() => setActivityFor(r)}>⚠ {r.alerts[0]}{r.alerts.length > 1 ? ` +${r.alerts.length - 1}` : ""}</button>}</td>
-              <td className="text-xs">{r.edit_enabled ? <span className={`chip ${r.can_edit ? "bg-emerald-100 text-emerald-800" : "bg-slate-100 text-slate-600"}`}>{r.can_edit ? "allowed" : updReason[r.edit_reason] || r.edit_reason}</span> : <span className="text-muted">—</span>}
-                {r.edited_at && <Link className="block text-brand-700 hover:underline mt-0.5" to={`/ideas/${r.idea_id}`} title="See what changed in the idea's timeline">updated {fmtDate(r.edited_at)}</Link>}</td>
-              <td className="text-xs tabular-nums">{r.access_count}{r.last_access_at && <div className="text-muted">{fmtDate(r.last_access_at)}</div>}</td>
-              {["source", "doc", "video"].map((k) => <td key={k} className="text-center">{r.artifacts[k] ? <span className="text-emerald-700">✓</span> : <span className="text-slate-300">—</span>}</td>)}
-              <td className="text-xs">{r.submitted_at ? fmtDate(r.submitted_at) : <span className="text-muted">—</span>}</td>
-              <td className="whitespace-nowrap pr-3 text-right">
-                <Link className="btn-ghost" to={`/final/preview/${r.idea_id}`} target="_blank" rel="noreferrer" title="See the team's page exactly as they will (read-only; doesn't count as a visit)">Preview</Link>
-                <button className="btn-ghost ml-1" disabled={!r.has_link} title="Who opened the link, from where, and what they did" onClick={() => setActivityFor(r)}>Activity</button>
-                <button className="btn-ghost ml-1" onClick={() => copy(r)}>{copied === r.idea_id ? "Copied ✓" : "Copy link"}</button>
-                <button className="btn-ghost ml-1" title="Create a new link. The old one stops working immediately."
-                  onClick={() => act(`/api/final-round/links/${r.idea_id}/regenerate`, {}, () => `New link created for ${r.project_id}. The old link no longer works. Use Copy link or Email submission links to share it.`)}>↻</button>
-              </td>
-            </tr>))}
-            {data.links.length === 0 && <tr><td colSpan={11} className="p-6 text-center text-muted">No shortlisted ideas yet.</td></tr>}
-          </tbody>
-        </table>
+      <div className="flex-1 min-h-[420px]">
+        <AgGridReact<LinkRow> theme={subsTheme} rowData={shown} columnDefs={cols} defaultColDef={defaultColDef}
+          getRowId={(p) => String(p.data.idea_id)} quickFilterText={search}
+          rowSelection={{ mode: "multiRow", checkboxes: true, headerCheckbox: true, enableClickSelection: false, selectAll: "filtered" }}
+          selectionColumnDef={{ pinned: "left", width: 44 }}
+          onSelectionChanged={(e) => setSel(e.api.getSelectedRows().map((r) => r.idea_id))}
+          onGridReady={(e) => setGridApi(e.api)} tooltipShowDelay={300} enableCellTextSelection
+          overlayNoRowsTemplate={links.length ? "No ideas match these filters." : "No shortlisted ideas yet."} />
       </div>
       {activityFor && <ActivityDialog row={activityFor} onClose={() => setActivityFor(null)}
         onAction={(m) => { setActivityFor(null); setErr(null); setMsg(m); load(); onChange(); }} />}
@@ -323,13 +390,32 @@ function Submissions({ onChange }: { onChange: () => void }) {
 interface Activity {
   project_id: string; title: string; active: boolean; locked: boolean; submitted_at: string | null; alerts: string[];
   addresses: { ip: string; count: number; last: string }[];
-  events: { at: string; ip: string; user_agent: string; action: string; detail: string }[];
+  values_shown?: boolean;
+  events: { at: string; ip: string; user_agent: string; action: string; detail: string; changes?: { field: string; old?: string; new?: string }[] | null }[];
 }
 const ACTION_LABEL: Record<string, string> = {
   view: "Opened the page", upload: "Uploaded", remove: "Removed a file", details: "Saved details", submit: "Submitted",
   code_sent: "Asked for an email code", code_ok: "Entered the right code", code_wrong: "Entered a wrong code", code_failed: "Code email failed",
   rate_limited: "Slowed down: too many requests", unlocked: "Unlocked", regenerated: "Link replaced",
+  idea_update: "Updated idea details", updates_on: "Idea updates allowed", updates_off: "Idea updates stopped",
 };
+
+/** What one save of idea details changed: before → after for admins, the field names for reviewers. */
+function ChangeList({ changes }: { changes: { field: string; old?: string; new?: string }[] }) {
+  const val = (v: string | undefined, cls: string) => v?.trim()
+    ? <span className={`whitespace-pre-wrap break-words ${cls}`}>{v.length > 1500 ? v.slice(0, 1500) + "…" : v}</span>
+    : <span className="italic text-muted">(empty)</span>;
+  return (
+    <ul className="mt-1 space-y-1">{changes.map((c, i) => (
+      <li key={i} className="rounded border border-line bg-slate-50 px-2 py-1">
+        <div className="font-medium text-slate-700">{c.field}</div>
+        {c.new !== undefined && <div className="grid grid-cols-[auto_1fr] gap-x-2 mt-0.5">
+          <span className="text-muted">Before</span>{val(c.old, "text-slate-500 line-through decoration-slate-300")}
+          <span className="text-muted">After</span>{val(c.new, "text-slate-900")}
+        </div>}
+      </li>))}</ul>
+  );
+}
 const WARN = new Set(["code_wrong", "rate_limited", "code_failed"]);
 
 /** Short browser description from a user agent, e.g. "Chrome · Windows". */
@@ -369,12 +455,14 @@ function ActivityDialog({ row, onClose, onAction }: { row: LinkRow; onClose: () 
             <tbody>{a.events.map((e, i) => (
               <tr key={i} className={`border-b border-line align-top ${WARN.has(e.action) ? "bg-amber-50" : ""}`}>
                 <td className="p-2 whitespace-nowrap">{fmtDate(e.at)}</td>
-                <td className="py-2 pr-2">{ACTION_LABEL[e.action] || e.action}{e.detail && <span className="text-muted">: {e.detail}</span>}</td>
+                <td className="py-2 pr-2">{ACTION_LABEL[e.action] || e.action}
+                  {e.changes?.length ? <ChangeList changes={e.changes} /> : e.detail && <span className="text-muted">: {e.detail}</span>}</td>
                 <td className="font-mono pr-2">{e.ip}</td><td className="pr-2" title={e.user_agent}>{browserOf(e.user_agent)}</td>
               </tr>))}
               {!a.events.length && <tr><td colSpan={4} className="p-4 text-center text-muted">Nothing yet: the team hasn't opened the link.</td></tr>}</tbody></table>
         </div>
-        <p className="text-xs text-muted">Page visits are recorded once per address and browser every 10 minutes. The newest 300 entries are shown.</p>
+        <p className="text-xs text-muted">Page visits are recorded once per address and browser every 10 minutes. The newest 300 entries are shown.
+          {a.values_shown === false && " Only admins see the values before and after an idea update."}</p>
         <ErrorNote error={err} />
       </div>}
     </Modal>

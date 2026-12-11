@@ -172,7 +172,7 @@ function IdeaUpdatesSetup() {
         <textarea className="input" rows={3} value={cfg.note_md} onChange={(e) => set({ note_md: e.target.value })} /></div>
       {cfg.confirm_email !== undefined && <label className="flex gap-2 items-start text-sm"><input type="checkbox" className="mt-1" checked={cfg.confirm_email} onChange={(e) => set({ confirm_email: e.target.checked })} />
         <span><b>Email the team a confirmation when they save changes</b><br /><span className="text-xs text-muted">Lists each detail they changed with its new value and the time. Sent straight away (not held in the Outbox) to the idea's email address,
-          at most once every 10 minutes per idea; the next email covers everything changed since the last one. Edit the wording in <Link className="underline" to="/admin?tab=email">Admin → Email templates → Update received</Link>.</span></span></label>}
+          once for every save that changes something. Edit the wording in <Link className="underline" to="/admin?tab=email">Admin → Email templates → Update received</Link>.</span></span></label>}
       <p className="text-xs text-muted">Email teams their link from Final Round → Submissions &amp; links → ✉ Email update links. Edit the wording in <Link className="underline" to="/admin?tab=email">Admin → Email templates → Idea update link</Link>.</p>
       <ErrorNote error={err} />{msg && <div className="text-sm text-emerald-700">{msg}</div>}
       <div className="flex justify-end"><button className="btn-primary" onClick={() => save()}>Save idea updates</button></div>

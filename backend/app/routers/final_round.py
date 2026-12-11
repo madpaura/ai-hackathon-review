@@ -165,7 +165,7 @@ def unlock(body: IdsIn, db: Session = Depends(get_db), user: User = Depends(requ
 
 
 @admin.get("/links/{idea_id}/activity")
-def activity(idea_id: int, db: Session = Depends(get_db), _: User = Depends(require_reviewer)):
+def activity(idea_id: int, db: Session = Depends(get_db), user: User = Depends(require_reviewer)):
     idea = get_idea(db, idea_id)
     link = db.scalar(select(SubmissionLink).where(SubmissionLink.idea_id == idea.id))
     if not link:
@@ -175,11 +175,36 @@ def activity(idea_id: int, db: Session = Depends(get_db), _: User = Depends(requ
     ips = db.execute(select(SubmissionActivity.ip, func.count(), func.max(SubmissionActivity.at))
                      .where(SubmissionActivity.link_id == link.id, SubmissionActivity.ip != "")
                      .group_by(SubmissionActivity.ip).order_by(func.max(SubmissionActivity.at).desc())).all()
+    changes = _update_changes(db, idea, rows, show_values=user.role == "admin")
     return {"project_id": idea.project_id, "title": idea.title, "active": link.active, "locked": link.locked,
             "submitted_at": fr.iso(link.submitted_at), "alerts": fr.alerts(db, [link.id]).get(link.id, []),
             "addresses": [{"ip": ip, "count": n, "last": fr.iso(last)} for ip, n, last in ips],
+            "values_shown": user.role == "admin",
             "events": [{"at": fr.iso(a.at), "ip": a.ip, "user_agent": a.user_agent, "action": a.action,
-                        "detail": a.detail} for a in rows]}
+                        "detail": a.detail, "changes": changes.get(a.id)} for a in rows]}
+
+
+def _update_changes(db: Session, idea: Idea, rows: list[SubmissionActivity], show_values: bool) -> dict[int, list[dict]]:
+    """What each "idea_update" activity entry changed, from the audit log (one audit entry per save, same order).
+    Like the idea's timeline, only admins see the values; reviewers see which fields changed."""
+    acts = sorted((a for a in rows if a.action == "idea_update"), key=lambda a: a.id)
+    if not acts:
+        return {}
+    audits = list(db.scalars(select(AuditEvent).where(AuditEvent.action == "idea_updates.change",
+                                                      AuditEvent.target == idea.project_id)
+                             .order_by(AuditEvent.id.desc()).limit(len(acts) + 50)))[::-1]
+    out: dict[int, list[dict]] = {}
+    for a in reversed(acts):  # newest first: pair each save with the newest unused audit entry not after it
+        while audits and fr._aware(audits[-1].created_at) > fr._aware(a.at) + timedelta(seconds=5):
+            audits.pop()
+        if not audits:
+            break
+        ev = audits.pop()
+        d = ev.details or {}
+        labels = d.get("labels") or {}
+        out[a.id] = [{"field": labels.get(k, k), **({"old": o, "new": n} if show_values else {})}
+                     for k, (o, n) in (d.get("changes") or {}).items()]
+    return out
 
 
 @admin.get("/links/{idea_id}")
@@ -544,7 +569,7 @@ def update_idea(token: str, body: UpdatesIn, request: Request, db: Session = Dep
     note = None
     if changed:
         fr.log(db, c.link, "idea_update", c.ip, c.ua, detail="changed " + ", ".join(changed))
-        if ucfg.get("confirm_email") and idea_updates.confirmation_due(db, c.idea):
+        if ucfg.get("confirm_email"):  # one email per save that changed something (saves are rate-limited)
             db.flush()  # the audit entry for this save must be in the email's summary
             note = notify.queue(db, c.idea, "UPDATE_RECEIVED", "", f"submitter:{c.idea.project_id}", force=True)
     db.commit()
