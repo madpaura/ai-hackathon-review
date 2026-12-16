@@ -1,6 +1,7 @@
 """Imports, pipeline jobs, prompts & rubric, settings, dashboard, export, audit, saved views."""
 from __future__ import annotations
 
+import re
 import statistics
 from datetime import datetime
 import tempfile
@@ -22,7 +23,7 @@ from ..llm.base import LLMError
 from ..llm.factory import PROVIDERS, build_provider
 from ..models import (AuditEvent, Criterion, Idea, ImportBatch, Job, JobLog, LLMUsage, PromptVersion, Review,
                       ReviewAssignment, SavedView, Transition, User)
-from ..services import cleanup, export, extract, finals, ingest, jobs, panel, phase1, prompts, reference
+from ..services import cleanup, export, extract, finals, github, ingest, jobs, panel, phase1, prompts, reference
 from ..services.extract import docling_available
 
 router = APIRouter(prefix="/api", tags=["admin"])
@@ -456,12 +457,41 @@ def put_app_settings(body: dict, db: Session = Depends(get_db), user: User = Dep
                 datetime.fromisoformat(str(body[k]))
             except ValueError as e:
                 raise HTTPException(400, f"{k} must be a date like 2026-03-01") from e
+    if "github_host" in body:
+        body["github_host"] = github.normalize_host(body["github_host"])
+        if not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", body["github_host"]):
+            raise HTTPException(400, "github_host must be a host name such as github.com or github.example.com")
     if "custom_http_auth" in body:
         settings_store.set_secret(db, "custom_http_auth", body.pop("custom_http_auth") or "")
+    audit = dict(body)
+    if "github_token" in body:
+        tok = (body.pop("github_token") or "").strip()
+        settings_store.set_secret(db, "github_token", tok)
+        audit.pop("github_token")
+        audit["github_token"] = "(replaced)" if tok else "(removed)"
     settings_store.set_many(db, body)
-    db.add(AuditEvent(actor_name=user.username, action="settings.update", details=body))
+    db.add(AuditEvent(actor_name=user.username, action="settings.update", details=audit))
     db.commit()
     return settings_store.all_settings(db)
+
+
+# ---------------- GitHub token (private repositories) ----------------
+@router.get("/github/status")
+def github_status(db: Session = Depends(get_db), _: User = Depends(require_admin)):
+    h = github.host(db)
+    return {"host": h, "api_url": github.api_base(h), "token_set": bool(github.token(db))}
+
+
+class GithubTestIn(BaseModel):
+    token: str = Field(default="", max_length=500)   # blank: test the saved token
+    host: str = Field(default="", max_length=200)    # blank: the saved host
+    repo: str = Field(default="", max_length=500)    # optional org/repo or URL to check access to
+
+
+@router.post("/github/test")
+def github_test(body: GithubTestIn, db: Session = Depends(get_db), _: User = Depends(require_admin)):
+    h = github.normalize_host(body.host) if body.host.strip() else github.host(db)
+    return github.test(body.token.strip() or github.token(db), h, body.repo)
 
 
 @router.get("/extraction/status")

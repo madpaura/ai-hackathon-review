@@ -79,12 +79,18 @@ def acquire(source: str, stored_path: str, dest: Path) -> Path:
     if re.match(r"^(https?://|git@|ssh://)", source):
         if not shutil.which("git"):
             raise RepoError("git is not installed on the server")
-        env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_LFS_SKIP_SMUDGE": "1"}
+        from . import github
+        source, auth_env = github.git_source_and_env(source)
+        env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_LFS_SKIP_SMUDGE": "1", **auth_env}
         try:
             subprocess.run(["git", "clone", "--depth", "1", "--single-branch", "--no-tags", source, str(dest)],
                            check=True, timeout=300, capture_output=True, env=env)
         except subprocess.CalledProcessError as e:
-            raise RepoError(f"git clone failed: {e.stderr.decode(errors='replace')[-400:]}") from e
+            err = e.stderr.decode(errors="replace")[-400:]
+            if github.is_github_url(source) and re.search(r"could not read Username|Authentication failed|not found|403", err, re.I):
+                err += (" (Is the repository private? The saved GitHub token can't read it; check it in Admin > Settings > GitHub.)"
+                        if auth_env else " (Is the repository private? Add a GitHub token in Admin > Settings > GitHub.)")
+            raise RepoError(f"git clone failed: {err}") from e
         except subprocess.TimeoutExpired as e:
             raise RepoError("git clone timed out") from e
         if _dir_size(dest) > cap:

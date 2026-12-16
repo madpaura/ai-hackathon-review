@@ -1,4 +1,4 @@
-import type { ColDef, GridApi, ICellRendererParams } from "ag-grid-community";
+import type { ColDef, ColGroupDef, GridApi, ICellRendererParams } from "ag-grid-community";
 import { themeQuartz } from "ag-grid-community";
 import { AgGridReact } from "ag-grid-react";
 import { refColumns, useReferenceFields } from "../components/Reference";
@@ -7,7 +7,8 @@ import { Link, useNavigate } from "react-router-dom";
 import { api } from "../api";
 import { canReview, isAdmin, useAuth } from "../auth";
 import { CustomEmailDialog } from "../components/CustomEmailDialog";
-import { ColumnChooser, type ColumnPreset } from "../components/GridViews";
+import { ColumnChooser, ViewManager, type ColumnPreset } from "../components/GridViews";
+import { formColumns, useFormFields } from "../components/FormFields";
 import { ErrorNote, JobProgress, Modal, ScoreBar, StatusBadge, fmtDate, useJob } from "../components/ui";
 import type { Criterion, IdeaRow } from "../types";
 
@@ -79,7 +80,7 @@ export default function FinalRound() {
       </div>
       {job && job.status !== "done" && <JobProgress job={job} />}
       <ErrorNote error={err} />
-      {view === "submissions" && canReview(user) ? <Submissions onChange={load} />
+      {view === "submissions" && canReview(user) ? <Submissions onChange={load} ideas={rows} />
         : view === "discuss" ? <DiscussList rows={discuss} />
         : view === "settings" ? <FinalSettings onSaved={load} />
         : <div className="flex-1 min-h-[400px]">
@@ -213,6 +214,7 @@ interface LinkRow {
   active: boolean; can_upload: boolean; reason: string; last_access_at: string | null; access_count: number;
   submitted_at: string | null; artifacts: Record<string, boolean>; locked: boolean; alerts: string[];
   edit_enabled: boolean; can_edit: boolean; edit_reason: string; edited_at: string | null;
+  [ideaField: string]: unknown;  // the idea's own fields (team name, problem statement, form answers, reference data)
 }
 
 const subsTheme = themeQuartz.withParams({ fontSize: 13, headerFontSize: 12, rowHeight: 44, headerHeight: 36, accentColor: "#2952d9", borderColor: "#e2e8f0" });
@@ -234,12 +236,9 @@ const SUB_QUICK: { key: string; label: string; test: (r: LinkRow) => boolean }[]
   { key: "flagged", label: "⚠ To check", test: (r) => r.alerts.length > 0 },
 ];
 const SUB_LOCKED = ["project_id", "title"];
-const SUB_PRESETS: ColumnPreset[] = [
-  { key: "default", label: "Default", hint: "Link, updates, visits, files and submission", cols: ["status", "link", "updates", "edited_at", "access_count", "source", "doc", "video", "submitted_at", "actions"] },
-  { key: "all", label: "All columns", hint: "Show everything", cols: "all" },
-];
+const SUB_DEFAULT = ["submitter", "status", "link", "updates", "edited_at", "access_count", "source", "doc", "video", "submitted_at", "actions"];
 
-function Submissions({ onChange }: { onChange: () => void }) {
+function Submissions({ onChange, ideas }: { onChange: () => void; ideas: IdeaRow[] }) {
   const [data, setData] = useState<{ updates?: { open: boolean; deadline: string; deadline_passed: boolean; fields: number }; portal_open: boolean; deadline: string; deadline_passed: boolean; require_email_code: boolean;
     lock_after_submit: boolean; proxy_hint: string; links: LinkRow[] } | null>(null);
   const [activityFor, setActivityFor] = useState<LinkRow | null>(null);
@@ -254,7 +253,25 @@ function Submissions({ onChange }: { onChange: () => void }) {
   const { user } = useAuth();
   const load = useCallback(() => api.get<NonNullable<typeof data>>("/api/final-round/links").then(setData).catch((e) => setErr(e.message)), []);
   useEffect(() => { load(); }, [load]);
-  const links = useMemo(() => data?.links ?? [], [data]);
+  const { active: formFields } = useFormFields();
+  const { fields: refs } = useReferenceFields();
+  // each link row also carries its idea's fields, so they can be shown, searched, sorted and filtered
+  const links = useMemo<LinkRow[]>(() => {
+    const byId = new Map(ideas.map((i) => [i.id, i]));
+    return (data?.links ?? []).map((l) => ({ ...byId.get(l.idea_id), ...l }));
+  }, [data, ideas]);
+  const presets = useMemo<ColumnPreset[]>(() => {
+    const problem = formFields.filter((f) => f.role === "problem").map((f) => f.data_key);
+    const listed = formFields.filter((f) => f.show_in_list).map((f) => f.data_key);
+    return [
+      { key: "default", label: "Default", hint: "Link, updates, visits, files and submission", cols: SUB_DEFAULT },
+      { key: "idea", label: "With idea details", hint: "Default plus team name, problem statement and the fields shown in Shortlisting",
+        cols: [...SUB_DEFAULT, "team_name", ...problem, ...listed, ...refs.filter((f) => f.show_in_list).map((f) => `ref_${f.key}`)] },
+      { key: "idea_only", label: "Idea fields only", hint: "Team and every answer on the entry form",
+        cols: ["submitter", "team_name", "team_members", "repo_url", "video_url", ...formFields.map((f) => f.data_key), "actions"] },
+      { key: "all", label: "All columns", hint: "Show everything", cols: "all" },
+    ];
+  }, [formFields, refs]);
   const shown = useMemo(() => links.filter((SUB_QUICK.find((q) => q.key === quick) ?? SUB_QUICK[0]).test), [links, quick]);
   const counts = useMemo(() => Object.fromEntries(SUB_QUICK.map((q) => [q.key, links.filter(q.test).length])), [links]);
 
@@ -276,12 +293,15 @@ function Submissions({ onChange }: { onChange: () => void }) {
     valueGetter: (p: { data?: LinkRow }) => (p.data?.artifacts[k] ? "yes" : "no"),
     cellRenderer: (p: ICellRendererParams<LinkRow>) => (p.value === "yes" ? <span className="text-emerald-700">✓</span> : <span className="text-slate-300">—</span>),
     cellClass: "text-center" }) as ColDef<LinkRow>;
-  const dateCol = (field: keyof LinkRow, headerName: string, extra: Partial<ColDef<LinkRow>> = {}): ColDef<LinkRow> => ({
+  const dateCol = (field: string, headerName: string, extra: Partial<ColDef<LinkRow>> = {}): ColDef<LinkRow> => ({
     field, headerName, initialWidth: 160, filter: "agDateColumnFilter",
     filterValueGetter: (p) => { const v = p.data?.[field] as string | null; return v ? new Date(v.endsWith("Z") || v.includes("+") ? v : v + "Z") : null; },
     valueFormatter: (p) => fmtDate(p.value) || "—", ...extra });
 
-  const cols = useMemo<ColDef<LinkRow>[]>(() => [
+  const urlCol = (field: string, headerName: string): ColDef<LinkRow> => ({ field, headerName, initialWidth: 120, initialHide: true, tooltipField: field,
+    cellRenderer: (p: ICellRendererParams<LinkRow>) => (typeof p.value === "string" && /^https?:\/\//.test(p.value)
+      ? <a className="text-brand-700 underline" href={p.value} target="_blank" rel="noreferrer">open</a> : (p.value as string) || "") });
+  const cols = useMemo<(ColDef<LinkRow> | ColGroupDef<LinkRow>)[]>(() => [{ headerName: "Link & submission", children: [
     { field: "project_id", headerName: "ID", initialWidth: 110, initialPinned: "left", initialSort: "asc" },
     { field: "title", headerName: "Idea", initialWidth: 280, initialPinned: "left", tooltipField: "title",
       cellRenderer: (p: ICellRendererParams<LinkRow>) => <Link className="text-brand-700 font-medium" to={`/ideas/${p.data?.idea_id}`}>{p.value}</Link> },
@@ -306,6 +326,13 @@ function Submissions({ onChange }: { onChange: () => void }) {
     dateCol("last_access_at", "Last visit"),
     yesNo("source"), yesNo("doc"), yesNo("video"),
     dateCol("submitted_at", "Submitted"),
+  ] }, { headerName: "Idea fields", children: [
+    { field: "team_name", headerName: "Team name", initialWidth: 150, initialHide: true, tooltipField: "team_name" },
+    { field: "team_members", headerName: "Members", initialWidth: 200, initialHide: true, tooltipField: "team_members" },
+    urlCol("repo_url", "Repository"), urlCol("video_url", "Video link"),
+    ...formColumns<LinkRow>(formFields).map((c) => ({ ...c, initialHide: true })),
+  ] },
+  ...(refs.length ? [{ headerName: "Reference data (imported)", children: refColumns<LinkRow>(refs).map((c) => ({ ...c, initialHide: true })) }] : []),
     { colId: "actions", headerName: "", initialWidth: 330, initialPinned: "right", sortable: false, filter: false, resizable: false,
       cellRenderer: (p: ICellRendererParams<LinkRow>) => { const r = p.data!; return (
         <span className="whitespace-nowrap">
@@ -314,7 +341,7 @@ function Submissions({ onChange }: { onChange: () => void }) {
           <button className="btn-ghost ml-1" onClick={() => copy(r)}>{copied === r.idea_id ? "Copied ✓" : "Copy link"}</button>
           <button className="btn-ghost ml-1" title="Create a new link. The old one stops working immediately." onClick={() => regenerate(r)}>↻</button>
         </span>); } },
-  ], [copied, copy, regenerate]);
+  ], [copied, copy, regenerate, formFields, refs]); // eslint-disable-line react-hooks/exhaustive-deps
   const defaultColDef = useMemo<ColDef>(() => ({ sortable: true, filter: true, resizable: true }), []);
 
   if (!data) return null;
@@ -348,7 +375,8 @@ function Submissions({ onChange }: { onChange: () => void }) {
         </div>
         <div className="flex items-center gap-2">
           <input className="input w-56" placeholder="Search all columns…" value={search} onChange={(e) => setSearch(e.target.value)} />
-          <ColumnChooser gridApi={gridApi} presets={SUB_PRESETS} locked={SUB_LOCKED} />
+          {user && <ViewManager gridApi={gridApi} page="final_submissions" userId={user.id} presets={presets} defaultPreset="default" locked={SUB_LOCKED} quick={quick} setQuick={setQuick} />}
+          <ColumnChooser gridApi={gridApi} presets={presets} locked={SUB_LOCKED} />
         </div>
       </div>
       <div className="flex flex-wrap gap-2 items-center">

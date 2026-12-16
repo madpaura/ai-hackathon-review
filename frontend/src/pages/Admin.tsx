@@ -27,7 +27,7 @@ export default function Admin() {
       {tab === "entry form" && <FormFieldsEditor />}
       {tab === "theme" && <ThemeBuilder eventLabel={EVENT_LABEL} />}
       {tab === "final round" && <FinalRoundSetup />}
-      {tab === "settings" && <Settings />}{tab === "extraction" && <ExtractionSettings />}{tab === "email" && <EmailSettings />}{tab === "users" && <Users />}{tab === "jobs" && <Jobs />}{tab === "backups" && <Backups />}
+      {tab === "settings" && <><Settings /><GithubSettings /></>}{tab === "extraction" && <ExtractionSettings />}{tab === "email" && <EmailSettings />}{tab === "users" && <Users />}{tab === "jobs" && <Jobs />}{tab === "backups" && <Backups />}
     </div>
   );
 }
@@ -262,6 +262,77 @@ function Settings() {
       </div>
       <ErrorNote error={err} />{msg && <div className="text-sm text-emerald-700">{msg}</div>}
       <div className="flex justify-end"><button className="btn-primary" onClick={save}>Save settings</button></div>
+    </div>
+  );
+}
+
+interface GithubStatus { host: string; api_url: string; token_set: boolean }
+interface GithubTest {
+  ok: boolean; error?: string; api_url?: string; login?: string; name?: string; token_kind?: "classic" | "fine-grained";
+  scopes?: string[] | null; expires?: string; rate_limit?: number | null; rate_remaining?: number | null; warnings?: string[];
+  repo?: { ok: boolean; full_name?: string; private?: boolean; default_branch?: string; error?: string };
+}
+
+/** GitHub token for cloning private repositories (final round code) and downloading files from GitHub. */
+function GithubSettings() {
+  const [st, setSt] = useState<GithubStatus | null>(null);
+  const [host, setHost] = useState("");
+  const [token, setToken] = useState("");
+  const [repo, setRepo] = useState("");
+  const [msg, setMsg] = useState("");
+  const [err, setErr] = useState<string | null>(null);
+  const [test, setTest] = useState<GithubTest | null>(null);
+  const [testing, setTesting] = useState(false);
+  const load = useCallback(() => api.get<GithubStatus>("/api/github/status").then((r) => { setSt(r); setHost(r.host); }).catch((e) => setErr(e.message)), []);
+  useEffect(() => { load(); }, [load]);
+  if (!st) return <ErrorNote error={err} />;
+  async function save(body: Record<string, string>, done: string) {
+    setErr(null); setMsg("");
+    try { await api.put("/api/settings", body); setToken(""); setMsg(done); load(); } catch (e) { setErr((e as Error).message); }
+  }
+  async function runTest() {
+    setTesting(true); setTest(null);
+    try { setTest(await api.post<GithubTest>("/api/github/test", { token, host, repo })); }
+    catch (e) { setTest({ ok: false, error: (e as Error).message }); } finally { setTesting(false); }
+  }
+  const unsaved = !!token || host !== st.host;
+  return (
+    <div className="space-y-3 mt-4">
+      <div className="card p-4 space-y-3">
+        <div className="flex justify-between items-start gap-3"><div><div className="font-semibold">GitHub</div>
+          <p className="text-xs text-muted">A personal access token lets the final round clone teams' <b>private</b> repositories and download files linked from GitHub. It is stored encrypted and only sent to this host; public repositories work without it.
+            Use a fine-grained token with <i>Contents: read-only</i> on the repositories (or organisation), or a classic token with the <code>repo</code> scope.</p></div>
+          <span className={`chip shrink-0 ${st.token_set ? "bg-emerald-100 text-emerald-800" : "bg-slate-100 text-slate-600"}`}>{st.token_set ? "token saved" : "no token"}</span></div>
+        <div className="grid md:grid-cols-2 gap-3">
+          <div><label className="label">Host</label><input className="input font-mono !text-xs" value={host} placeholder="github.com" onChange={(e) => setHost(e.target.value)} />
+            <p className="text-xs text-muted mt-0.5">github.com, or your GitHub Enterprise Server host (e.g. github.example.com). API: <span className="font-mono">{st.api_url}</span></p></div>
+          <div><label className="label">Personal access token {st.token_set && <span className="normal-case text-emerald-700">· saved</span>}</label>
+            <input className="input font-mono !text-xs" type="password" value={token} placeholder={st.token_set ? "•••••• (unchanged)" : "github_pat_… or ghp_…"} onChange={(e) => setToken(e.target.value)} autoComplete="new-password" />
+            <p className="text-xs text-muted mt-0.5">Leave blank to keep the saved token.</p></div>
+          <div className="md:col-span-2"><label className="label">Test access to a repository (optional)</label>
+            <input className="input font-mono !text-xs" value={repo} placeholder="org/repo or https://github.com/org/repo" onChange={(e) => setRepo(e.target.value)} /></div>
+        </div>
+        <div className="flex flex-wrap gap-2 items-center">
+          <button className="btn-ghost" disabled={testing || (!token && !st.token_set)} onClick={runTest}
+            title={token ? "Tests the token you typed (not saved yet)" : "Tests the saved token"}>{testing ? "Testing…" : `Test connection${token ? " (unsaved token)" : ""}`}</button>
+          <button className="btn-primary" disabled={!unsaved} onClick={() => save({ github_host: host, ...(token ? { github_token: token } : {}) }, "GitHub settings saved.")}>Save GitHub settings</button>
+          {st.token_set && <button className="btn-ghost text-rose-700" onClick={() => save({ github_token: "" }, "GitHub token removed.")}>Remove token</button>}
+        </div>
+        <ErrorNote error={err} />{msg && <div className="text-sm text-emerald-700">{msg}</div>}
+        {test && (
+          <div className={`rounded-lg border px-3 py-2 text-sm space-y-1 ${test.ok ? "border-emerald-200 bg-emerald-50" : "border-rose-200 bg-rose-50"}`}>
+            {test.login && <div>✓ Connected to <span className="font-mono">{test.api_url}</span> as <b>{test.login}</b>{test.name ? ` (${test.name})` : ""}</div>}
+            {test.login && <div className="text-xs text-muted">
+              {test.token_kind === "classic" ? <>Classic token · scopes: {test.scopes?.length ? test.scopes.join(", ") : "none"}</> : <>Fine-grained token (repository access is set on the token)</>}
+              {test.expires && <> · expires {test.expires}</>}
+              {test.rate_remaining != null && <> · API calls left this hour: {test.rate_remaining}{test.rate_limit ? `/${test.rate_limit}` : ""}</>}
+            </div>}
+            {test.repo?.ok && <div>✓ Can read <b className="font-mono">{test.repo.full_name}</b> ({test.repo.private ? "private" : "public"}, default branch {test.repo.default_branch})</div>}
+            {test.warnings?.map((w) => <div key={w} className="text-amber-800">⚠ {w}</div>)}
+            {!test.ok && <div className="text-rose-800">✗ {test.error}</div>}
+          </div>
+        )}
+      </div>
     </div>
   );
 }

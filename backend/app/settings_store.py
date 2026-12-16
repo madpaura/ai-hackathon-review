@@ -52,6 +52,8 @@ RUNTIME_KEYS: dict[str, Any] = {
     "final_ai_weight": 0.4,          # final score = w * AI + (1 - w) * panel
     "final_min_reviews": 2,          # fewer panel reviews than this -> provisional
     "disagreement_gap": 15,          # |AI - panel| or reviewer spread that sends an entry to discussion
+    # ---- GitHub (Admin > Settings): the token itself is the secret github_token ----
+    "github_host": "github.com",    # or a GitHub Enterprise Server host, e.g. github.example.com
     # ---- automatic backups (Admin > Backups) ----
     "auto_backup_hours": 24,        # 0 = off
     "auto_backup_keep": 7,          # automatic backups kept; older ones are removed
@@ -60,7 +62,7 @@ RUNTIME_KEYS: dict[str, Any] = {
     "parallel_ideas": None, "parallel_docs": None, "llm_max_concurrent": None,
     "vision_max_concurrent": None, "extract_max_concurrent": None, "parallel_eval": None,
 }
-SECRET_KEYS = ("custom_http_auth",)
+SECRET_KEYS = ("custom_http_auth", "github_token")
 
 
 def get(key: str, db: Session | None = None) -> Any:

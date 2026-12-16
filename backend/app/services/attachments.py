@@ -66,7 +66,10 @@ def resolve_local(src: str) -> Path:
     raise FetchError(f"File not found under attachment roots: {src}")
 
 
-def _auth_header(host: str) -> dict:
+def _auth_header(host: str, url: str = "") -> dict:
+    from . import github
+    if url and (gh := github.http_headers(url)):
+        return gh
     try:
         table = json.loads(get_settings().url_auth_headers or "{}")
     except json.JSONDecodeError:
@@ -88,7 +91,7 @@ def _filename_from_response(resp: httpx.Response, url: str) -> str:
 def download(url: str, dest_dir: Path, prefix: str) -> tuple[Path, str]:
     cap = get_settings().max_download_mb * 1024 * 1024
     host = urlparse(url).hostname or ""
-    with httpx.Client(follow_redirects=True, timeout=120, headers=_auth_header(host)) as client:
+    with httpx.Client(follow_redirects=True, timeout=120, headers=_auth_header(host, url)) as client:
         with client.stream("GET", url) as resp:
             if resp.status_code in (401, 403):
                 raise FetchError(f"HTTP {resp.status_code}: access denied. Configure HRS_URL_AUTH_HEADERS for {host} "
