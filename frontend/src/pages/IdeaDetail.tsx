@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from "react-router-dom";
 import { PolarAngleAxis, PolarGrid, PolarRadiusAxis, Radar, RadarChart, ResponsiveContainer, Tooltip } from "recharts";
 import { api } from "../api";
 import { ReferenceCard } from "../components/Reference";
-import { canReview, useAuth } from "../auth";
+import { canReview, isAdmin, useAuth } from "../auth";
 import { AuthImage, ErrorNote, JobProgress, Markdown, Modal, RecBadge, RelevanceBadge, ScoreBar, Spinner, StatusBadge, TierBadge, fmtDate, useJob } from "../components/ui";
 import { Dossier } from "../components/Dossier";
 import type { AttachmentSummary, Criterion, CritScore, IdeaDetail as Detail, ImageAsset, Review } from "../types";
@@ -372,21 +372,39 @@ function ExternalScores({ d }: { d: Detail }) {
 function AttachmentRow({ a, ideaId, onOpen, onChange }: { a: AttachmentSummary; ideaId: number; onOpen: () => void; onChange: () => void }) {
   const { user } = useAuth();
   const [busy, setBusy] = useState(false);
+  const [confirm, setConfirm] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
   const ok = a.extract_status === "ok";
+  const repo = !!a.repo_link;
+  async function remove() {
+    setBusy(true); setErr(null);
+    try { await api.del(`/api/ideas/${ideaId}/attachments/${a.id}`); onChange(); }
+    catch (e) { setErr((e as Error).message); setBusy(false); setConfirm(false); }
+  }
   return (
     <div className="flex items-center gap-3 py-2 border-b border-line text-sm">
       <span className={`h-2 w-2 rounded-full ${ok ? "bg-emerald-500" : a.fetch_status === "failed" || a.extract_status === "failed" ? "bg-rose-500" : "bg-slate-300"}`} />
       <div className="flex-1 min-w-0">
         <div className="font-medium truncate">{a.filename || a.source} <span className="text-xs text-muted">· {a.kind}{a.phase === 2 ? " · final" : ""}</span></div>
         <div className="text-xs text-muted truncate">
-          {a.fetch_status === "failed" ? <span className="text-rose-700">Fetch failed: {a.fetch_error}</span>
+          {err ? <span className="text-rose-700">{err}</span>
+            : repo && a.fetch_status === "failed" ? <span className="text-rose-700" title={a.fetch_error}>{a.fetch_error}</span>
+            : repo ? (a.fetch_status === "ok" ? <span className="text-emerald-700">Repository reachable · cloned when the submission is evaluated</span> : "Repository link · checked on Retry or when evaluated")
+            : a.fetch_status === "failed" ? <span className="text-rose-700">Fetch failed: {a.fetch_error}</span>
             : a.extract_status === "failed" ? <span className="text-rose-700">Extraction failed: {a.extract_error}</span>
               : ok ? `${a.extractor} · ${a.chars.toLocaleString()} chars${a.images_found ? ` · ${a.images_found} images (${a.images_described} explained${a.images_failed ? `, ${a.images_failed} failed` : ""})` : ""}${a.has_wiki ? " · wiki ready" : ""}` : `${a.fetch_status} / ${a.extract_status}${a.transcriber ? ` · ${a.transcriber}` : ""}`}
         </div>
       </div>
       {ok && <button className="btn-ghost" onClick={onOpen}>View</button>}
-      {a.fetch_status === "ok" && <button className="btn-ghost" onClick={() => api.download(`/api/ideas/${ideaId}/attachments/${a.id}/file`, a.filename)}>Download</button>}
-      {canReview(user) && <button className="btn-ghost" disabled={busy} onClick={async () => { setBusy(true); try { await api.post(`/api/ideas/${ideaId}/attachments/${a.id}/retry`); } finally { setBusy(false); onChange(); } }}>{busy ? "…" : "Retry"}</button>}
+      {repo && /^https?:\/\//.test(a.source) && <a className="btn-ghost" href={a.source.replace(/\.git$/, "")} target="_blank" rel="noreferrer">Open</a>}
+      {a.fetch_status === "ok" && a.has_file !== false && <button className="btn-ghost" onClick={() => api.download(`/api/ideas/${ideaId}/attachments/${a.id}/file`, a.filename)}>Download</button>}
+      {canReview(user) && !confirm && <button className="btn-ghost" disabled={busy} title={repo ? "Check the repository can be read (uses the GitHub token)" : "Fetch and read the file again"}
+        onClick={async () => { setBusy(true); setErr(null); try { await api.post(`/api/ideas/${ideaId}/attachments/${a.id}/retry`); } catch (e) { setErr((e as Error).message); } finally { setBusy(false); onChange(); } }}>{busy ? "…" : repo ? "Check" : "Retry"}</button>}
+      {isAdmin(user) && (confirm
+        ? <span className="flex items-center gap-1 whitespace-nowrap"><span className="text-xs text-rose-700">Delete{repo ? " this link" : " this file"}?</span>
+            <button className="btn-danger !py-1" disabled={busy} onClick={remove}>{busy ? "…" : "Delete"}</button>
+            <button className="btn-ghost !py-1" disabled={busy} onClick={() => setConfirm(false)}>Cancel</button></span>
+        : <button className="btn-ghost !text-rose-700" disabled={busy} title={repo ? "Remove this repository link (also clears the idea's repository link)" : "Delete this file permanently"} onClick={() => setConfirm(true)}>Delete</button>)}
     </div>
   );
 }

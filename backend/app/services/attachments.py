@@ -124,9 +124,39 @@ def sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+ARCHIVE_EXT = (".zip", ".tar.gz", ".tgz", ".tar", ".tar.bz2", ".tar.xz")
+DOWNLOAD_HOSTS = ("codeload.github.com", "raw.githubusercontent.com", "objects.githubusercontent.com")
+
+
+def is_repo_link(att: Attachment) -> bool:
+    """A code attachment pointing at a git repository (cloned in the final round, never downloaded as a file)."""
+    s = (att.source or "").strip()
+    if att.kind != "code" or att.stored_path or s.startswith("upload:"):
+        return False
+    if s.startswith(("git@", "ssh://")):
+        return True
+    if not s.startswith(("http://", "https://")):
+        return False
+    u = urlparse(s)
+    path = u.path.lower()
+    return not ((u.hostname or "").lower() in DOWNLOAD_HOSTS or path.endswith(ARCHIVE_EXT)
+                or any(p in path for p in ("/archive/", "/zipball/", "/tarball/", "/raw/")))
+
+
 def fetch(att: Attachment) -> None:
-    """Populate stored_path for an attachment. Updates status fields in place (caller commits)."""
+    """Populate stored_path for an attachment. Updates status fields in place (caller commits).
+    A repository link is not downloaded: it is checked with git (using the GitHub token) and cloned when evaluated."""
     if att.fetch_status == "ok" and att.stored_path and Path(att.stored_path).exists():
+        return
+    if is_repo_link(att):
+        if att.fetch_status == "ok":
+            return
+        from .code_analysis import RepoError, check_repo
+        try:
+            check_repo(att.source)
+            att.fetch_status, att.fetch_error = "ok", ""
+        except RepoError as e:
+            att.fetch_status, att.fetch_error = "failed", str(e)
         return
     dest = idea_dir(att.idea_id)
     try:

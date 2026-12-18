@@ -126,3 +126,54 @@ def test_clone_failure_suggests_a_token(client, admin_headers, monkeypatch, tmp_
     monkeypatch.setattr(code_analysis.subprocess, "run", fail)
     with pytest.raises(code_analysis.RepoError, match="Add a GitHub token"):
         code_analysis.acquire("https://github.com/org/private-app", "", tmp_path / "repo")
+
+
+def test_repo_links_are_checked_with_git_not_downloaded(client, admin_headers, saved_token, monkeypatch):
+    from app.models import Attachment
+    from app.services import attachments
+
+    def att(src, kind="code"):
+        return Attachment(idea_id=1, phase=2, kind=kind, source=src, filename="x")
+    for src in ("https://github.example.com/org/repo.git", "https://github.com/org/repo", "git@github.com:org/r.git"):
+        assert attachments.is_repo_link(att(src)), src
+    for src in ("https://github.com/org/r/archive/refs/heads/main.zip", "https://codeload.github.com/org/r/zip/main",
+                "https://files.example.com/code.tar.gz", "upload:abc"):
+        assert not attachments.is_repo_link(att(src)), src
+    assert not attachments.is_repo_link(att("https://github.com/org/repo", kind="video"))
+
+    calls = []
+
+    def fake_run(args, **kw):
+        calls.append((args, kw["env"]))
+        return subprocess.CompletedProcess(args, 0)
+    monkeypatch.setattr(code_analysis.shutil, "which", lambda _: "/usr/bin/git")
+    monkeypatch.setattr(code_analysis.subprocess, "run", fake_run)
+    monkeypatch.setattr(attachments, "download", lambda *a, **k: (_ for _ in ()).throw(AssertionError("downloaded")))
+    a = att("https://github.com/org/private-app.git")
+    attachments.fetch(a)
+    assert a.fetch_status == "ok" and not a.stored_path
+    args, env = calls[0]
+    assert args[:2] == ["git", "ls-remote"] and TOKEN not in " ".join(args)
+    assert any(k.startswith("GIT_CONFIG_VALUE_") for k in env)
+
+    def fail(args, **kw):
+        raise subprocess.CalledProcessError(128, args, stderr=b"remote: Repository not found.\nfatal: repository not found")
+    monkeypatch.setattr(code_analysis.subprocess, "run", fail)
+    b = att("https://github.com/org/missing.git")
+    attachments.fetch(b)
+    assert b.fetch_status == "failed" and "Repository check failed" in b.fetch_error and "token can't read it" in b.fetch_error
+
+
+def test_deleting_a_repo_link_clears_the_idea_repo_url(client, admin_headers):
+    from .test_idea_updates import _shortlisted
+    H = admin_headers
+    idea, _ = _shortlisted(client, H)
+    url = "https://github.com/org/delete-me.git"
+    r = client.post(f"/api/ideas/{idea['id']}/final", data={"repo_url": url}, headers=H)
+    assert r.status_code == 200, r.text
+    d = client.get(f"/api/ideas/{idea['id']}", headers=H).json()
+    a = next(x for x in d["attachments"] if x["source"] == url)
+    assert d["repo_url"] == url and a["repo_link"] and not a["has_file"]
+    assert client.delete(f"/api/ideas/{idea['id']}/attachments/{a['id']}", headers=H).status_code == 200
+    d = client.get(f"/api/ideas/{idea['id']}", headers=H).json()
+    assert not d["repo_url"] and all(x["source"] != url for x in d["attachments"])

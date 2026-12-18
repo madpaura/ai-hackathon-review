@@ -273,6 +273,12 @@ def delete_attachment(idea_id: int, att_id: int, db: Session = Depends(get_db), 
         raise HTTPException(404, "Attachment not found")
     if a.stored_path:
         Path(a.stored_path).unlink(missing_ok=True)
+    idea = a.idea
+    if idea is not None:  # the idea's links point at what was deleted: forget them too
+        if a.kind == "code" and idea.repo_url and a.source == idea.repo_url:
+            idea.repo_url = ""
+        if a.kind == "video" and idea.video_url and a.source == idea.video_url:
+            idea.video_url = ""
     db.delete(a)
     db.add(AuditEvent(actor_name=user.username, action="attachment.delete", target=str(idea_id),
                       details={"file": a.filename}))

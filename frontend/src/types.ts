@@ -27,7 +27,7 @@ export interface IdeaRow {
 
 export interface AttachmentSummary {
   id: number; phase: number; kind: string; source: string; filename: string; size_bytes: number | null;
-  fetch_status: string; fetch_error: string; extract_status: string; extract_error: string; extractor: string;
+  fetch_status: string; fetch_error: string; has_file?: boolean; repo_link?: boolean; extract_status: string; extract_error: string; extractor: string;
   has_wiki: boolean; chars: number; transcriber: string;
   images_found: number; images_described: number; images_failed: number; extract_notes: string[];
 }

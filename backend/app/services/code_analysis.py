@@ -61,6 +61,30 @@ def _safe_extract_tar(tpath: Path, dest: Path, cap: int) -> None:
         t.extractall(dest, filter="data")
 
 
+def _git(args: list[str], source: str, extra: list[str], timeout: int, what: str) -> subprocess.CompletedProcess:
+    """Run git on a repository URL, with the GitHub token (if any) passed as a header scoped to the GitHub host."""
+    from . import github
+    if not shutil.which("git"):
+        raise RepoError("git is not installed on the server")
+    source, auth_env = github.git_source_and_env(source)
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_LFS_SKIP_SMUDGE": "1", **auth_env}
+    try:
+        return subprocess.run(["git", *args, source, *extra], check=True, timeout=timeout, capture_output=True, env=env)
+    except subprocess.CalledProcessError as e:
+        err = e.stderr.decode(errors="replace").strip()[-400:]
+        if github.is_github_url(source) and re.search(r"could not read Username|Authentication failed|not found|403|401", err, re.I):
+            err += (" (Is the repository private? The saved GitHub token can't read it; check it in Admin > Settings > GitHub.)"
+                    if auth_env else " (Is the repository private? Add a GitHub token in Admin > Settings > GitHub.)")
+        raise RepoError(f"{what} failed: {err}") from e
+    except subprocess.TimeoutExpired as e:
+        raise RepoError(f"{what} timed out") from e
+
+
+def check_repo(source: str) -> None:
+    """Check a repository link can be read (no download): git ls-remote, with the GitHub token for GitHub links."""
+    _git(["ls-remote", "--quiet"], source, ["HEAD"], 60, "Repository check")
+
+
 def acquire(source: str, stored_path: str, dest: Path) -> Path:
     """Materialise source code into `dest`. source may be a git URL, archive or local dir under roots."""
     cap = get_settings().max_repo_mb * 1024 * 1024
@@ -77,22 +101,7 @@ def acquire(source: str, stored_path: str, dest: Path) -> Path:
             raise RepoError(f"{p.name} is not a zip/tar archive")
         return dest
     if re.match(r"^(https?://|git@|ssh://)", source):
-        if not shutil.which("git"):
-            raise RepoError("git is not installed on the server")
-        from . import github
-        source, auth_env = github.git_source_and_env(source)
-        env = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_LFS_SKIP_SMUDGE": "1", **auth_env}
-        try:
-            subprocess.run(["git", "clone", "--depth", "1", "--single-branch", "--no-tags", source, str(dest)],
-                           check=True, timeout=300, capture_output=True, env=env)
-        except subprocess.CalledProcessError as e:
-            err = e.stderr.decode(errors="replace")[-400:]
-            if github.is_github_url(source) and re.search(r"could not read Username|Authentication failed|not found|403", err, re.I):
-                err += (" (Is the repository private? The saved GitHub token can't read it; check it in Admin > Settings > GitHub.)"
-                        if auth_env else " (Is the repository private? Add a GitHub token in Admin > Settings > GitHub.)")
-            raise RepoError(f"git clone failed: {err}") from e
-        except subprocess.TimeoutExpired as e:
-            raise RepoError("git clone timed out") from e
+        _git(["clone", "--depth", "1", "--single-branch", "--no-tags"], source, [str(dest)], 300, "git clone")
         if _dir_size(dest) > cap:
             shutil.rmtree(dest, ignore_errors=True)
             raise RepoError("Repository exceeds size limit")

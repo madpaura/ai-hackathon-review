@@ -18,6 +18,8 @@ def blind_for(user: User, db=None) -> bool:
 def attachment_summary(a: Attachment) -> dict:
     return {"id": a.id, "phase": a.phase, "kind": a.kind, "source": a.source, "filename": a.filename,
             "size_bytes": a.size_bytes, "fetch_status": a.fetch_status, "fetch_error": a.fetch_error,
+            "has_file": bool(a.stored_path), "repo_link": a.kind == "code" and not a.stored_path
+            and a.source.startswith(("http://", "https://", "git@", "ssh://")),
             "extract_status": a.extract_status, "extract_error": a.extract_error, "extractor": a.extractor,
             "has_wiki": bool(a.wiki_md), "chars": len(a.extracted_md or ""),
             "transcriber": (a.meta or {}).get("transcriber", ""),
