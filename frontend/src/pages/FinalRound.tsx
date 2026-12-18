@@ -268,7 +268,9 @@ function Submissions({ onChange, ideas }: { onChange: () => void; ideas: IdeaRow
       { key: "idea", label: "With idea details", hint: "Default plus team name, problem statement and the fields shown in Shortlisting",
         cols: [...SUB_DEFAULT, "team_name", ...problem, ...listed, ...refs.filter((f) => f.show_in_list).map((f) => `ref_${f.key}`)] },
       { key: "idea_only", label: "Idea fields only", hint: "Team and every answer on the entry form",
-        cols: ["submitter", "team_name", "team_members", "repo_url", "video_url", ...formFields.map((f) => f.data_key), "actions"] },
+        cols: ["submitter", "team_name", "team_members", "repo_url", "video_url", ...formFields.filter((f) => f.scope !== "update").map((f) => f.data_key), "actions"] },
+      ...(formFields.some((f) => f.scope === "update") ? [{ key: "answers", label: "Answers", hint: "Updates, plus the teams' answers to your update questions",
+        cols: ["submitter", "updates", "edited_at", ...formFields.filter((f) => f.scope === "update").map((f) => f.data_key), "actions"] }] : []),
       { key: "all", label: "All columns", hint: "Show everything", cols: "all" },
     ];
   }, [formFields, refs]);
@@ -330,8 +332,10 @@ function Submissions({ onChange, ideas }: { onChange: () => void; ideas: IdeaRow
     { field: "team_name", headerName: "Team name", initialWidth: 150, initialHide: true, tooltipField: "team_name" },
     { field: "team_members", headerName: "Members", initialWidth: 200, initialHide: true, tooltipField: "team_members" },
     urlCol("repo_url", "Repository"), urlCol("video_url", "Video link"),
-    ...formColumns<LinkRow>(formFields).map((c) => ({ ...c, initialHide: true })),
+    ...formColumns<LinkRow>(formFields.filter((f) => f.scope !== "update")).map((c) => ({ ...c, initialHide: true })),
   ] },
+  ...(formFields.some((f) => f.scope === "update") ? [{ headerName: "Answers to update questions", children:
+    formColumns<LinkRow>(formFields.filter((f) => f.scope === "update")).map((c) => ({ ...c, initialHide: true })) }] : []),
   ...(refs.length ? [{ headerName: "Reference data (imported)", children: refColumns<LinkRow>(refs).map((c) => ({ ...c, initialHide: true })) }] : []),
     { colId: "actions", headerName: "", initialWidth: 330, initialPinned: "right", sortable: false, filter: false, resizable: false,
       cellRenderer: (p: ICellRendererParams<LinkRow>) => { const r = p.data!; return (

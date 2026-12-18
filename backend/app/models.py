@@ -429,6 +429,9 @@ class FormField(Base):
     aliases: Mapped[list] = mapped_column(JSON, default=list)  # spreadsheet headers matched on import
     order: Mapped[int] = mapped_column("sort_order", Integer, default=0)
     active: Mapped[bool] = mapped_column(Boolean, default=True)
+    # entry: a question on the entry form | update: a question asked only on the team's idea-update page
+    # (never imported, never read by the AI; its answers are kept in Idea.answers like any added field)
+    scope: Mapped[str] = mapped_column(String(10), default="entry")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
 
 

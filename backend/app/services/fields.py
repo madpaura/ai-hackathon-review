@@ -17,8 +17,13 @@ from sqlalchemy.orm import Session, object_session
 
 from ..models import FormField, Idea
 
-KINDS = ("text", "longtext", "number", "choice", "link", "date")
-KIND_LIMIT = {"text": 300, "longtext": 10000, "number": 40, "choice": 200, "link": 2000, "date": 40}
+KINDS = ("text", "longtext", "number", "choice", "multichoice", "yesno", "link", "date")
+KIND_LIMIT = {"text": 300, "longtext": 10000, "number": 40, "choice": 200, "multichoice": 4000, "yesno": 10,
+              "link": 2000, "date": 40}
+OPTION_KINDS = ("choice", "multichoice")
+YES_NO = ("Yes", "No")
+MULTI_SEP = "; "  # a multiple-choice answer is stored as its options joined by this, in the options' order
+SCOPES = ("entry", "update")
 # What a field means, for the steps that need a particular answer (one field per role). Long-text fields without
 # a role still reach the AI; roles only decide where an answer is also used:
 #   problem: the idea's description (title fallback, theme cards, matching); users: theme cards;
@@ -87,6 +92,7 @@ class FieldDef:
     aliases: tuple = ()
     order: int = 0
     active: bool = True
+    scope: str = "entry"
     id: int | None = None
 
     @property
@@ -115,7 +121,7 @@ def _from_row(f: FormField) -> FieldDef:
                     required=bool(f.required), max_len=f.max_len or 0, idea_column=f.idea_column or "",
                     role=f.role or "", show_ai=bool(f.show_ai), hide_blind=bool(f.hide_blind),
                     show_in_list=bool(f.show_in_list), aliases=tuple(f.aliases or []), order=f.order or 0,
-                    active=bool(f.active), id=f.id)
+                    active=bool(f.active), scope=f.scope or "entry", id=f.id)
 
 
 def seed(db: Session) -> None:
@@ -149,8 +155,23 @@ def active(db: Session | None) -> list[FieldDef]:
     return [f for f in all_defs(db) if f.active]
 
 
+def entry(db: Session | None) -> list[FieldDef]:
+    """Active questions of the entry form: what imports fill and the AI reads (no idea-update questions)."""
+    return [f for f in active(db) if f.scope == "entry"]
+
+
+def update_questions(db: Session | None) -> list[FieldDef]:
+    """Active questions asked only on the teams' idea-update page."""
+    return [f for f in active(db) if f.scope == "update"]
+
+
 def for_idea(idea: Idea) -> list[FieldDef]:
+    """Every active question with answers on an idea, update questions included (grid, idea page, export)."""
     return active(object_session(idea))
+
+
+def entry_for_idea(idea: Idea) -> list[FieldDef]:
+    return entry(object_session(idea))
 
 
 # ---------------- values ----------------
@@ -171,18 +192,19 @@ def set_value(idea: Idea, f: FieldDef, v) -> None:
 
 def ai_pairs(idea: Idea, fields: list[FieldDef] | None = None) -> list[tuple[str, str]]:
     """(label, value) in the order the AI sees them: the Project ID, then each field shown to the AI."""
-    fields = for_idea(idea) if fields is None else fields
-    return [("Project ID", idea.project_id or "")] + [(f.label, value(idea, f)) for f in fields if f.show_ai]
+    fields = entry_for_idea(idea) if fields is None else fields
+    return [("Project ID", idea.project_id or "")] + [(f.label, value(idea, f)) for f in fields
+                                                     if f.show_ai and f.scope == "entry"]
 
 
 def by_role(idea: Idea, role: str) -> str:
-    f = next((f for f in for_idea(idea) if f.role == role), None)
+    f = next((f for f in entry_for_idea(idea) if f.role == role), None)
     return value(idea, f) if f else ""
 
 
 def unroled_long(idea: Idea) -> list[tuple[str, str]]:
     """(label, answer) of long-text fields shown to the AI that have no role (questions an admin added)."""
-    return [(f.label, v) for f in for_idea(idea)
+    return [(f.label, v) for f in entry_for_idea(idea)
             if f.kind == "longtext" and f.show_ai and not f.role and (v := value(idea, f))]
 
 
@@ -194,7 +216,7 @@ def primary(fields: list[FieldDef]) -> FieldDef | None:
 
 
 def primary_text(idea: Idea) -> str:
-    f = primary(for_idea(idea))
+    f = primary(entry_for_idea(idea))
     return value(idea, f) if f else ""
 
 
@@ -221,7 +243,7 @@ def detail(idea: Idea, fields: list[FieldDef], blind: bool) -> list[dict]:
 def import_fields(db: Session) -> dict[str, tuple[str, list[str]]]:
     """Spreadsheet targets: mapping key -> (label, aliases). Built-in fields use their column name as the key."""
     out = {k: CORE_IMPORT[k] for k in ("employee_name", "employee_id", "submitter_email")}
-    for f in active(db):
+    for f in entry(db):
         out[f.key] = (f.label, list(f.aliases) or [norm(f.label)])
     out |= {k: v for k, v in CORE_IMPORT.items() if k not in out}
     return out
@@ -261,5 +283,5 @@ def out(f: FieldDef, filled: int | None = None) -> dict:
     return {"id": f.id, "key": f.key, "label": f.label, "help": f.help, "kind": f.kind, "options": list(f.options),
             "required": f.required, "max_len": f.max_len, "limit": f.limit, "builtin": f.builtin, "role": f.role,
             "show_ai": f.show_ai, "hide_blind": f.hide_blind, "show_in_list": f.show_in_list,
-            "aliases": list(f.aliases), "order": f.order, "active": f.active, "data_key": f.data_key,
+            "aliases": list(f.aliases), "order": f.order, "active": f.active, "data_key": f.data_key, "scope": f.scope,
             **({"filled": filled} if filled is not None else {})}

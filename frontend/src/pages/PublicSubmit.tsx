@@ -4,7 +4,7 @@ import { api } from "../api";
 import { Markdown } from "../components/ui";
 import { ThemedPage, usePublicTheme } from "../components/Theme";
 
-interface UpdField { key: string; label: string; help: string; kind: string; options: string[]; required: boolean; limit: number; value: string; editable: boolean }
+interface UpdField { key: string; label: string; help: string; kind: string; options: string[]; required: boolean; limit: number; value: string; editable: boolean; question?: boolean }
 interface Updates {
   enabled: boolean; can_edit: boolean; reason: string; deadline: string; deadline_passed: boolean; values_hidden: boolean;
   note_md: string; edited_at: string | null; fields: UpdField[];
@@ -122,7 +122,8 @@ export default function PublicSubmit({ preview = false }: { preview?: boolean })
   const done = required.filter((k) => v.artifacts[k] || (k === "source" && v.repo_url) || (k === "video" && v.video_url));
   const ready = done.length === required.length;
   const u = v.updates;
-  const ideaBadge: Badge | null = !u ? null : u.can_edit ? (u.edited_at ? { label: "Updated ✓", tone: "ok" } : { label: "Action needed", tone: "warn" })
+  const toAnswer = u && !u.values_hidden ? u.fields.filter((f) => f.question && f.required && !f.value.trim()).length : 0;
+  const ideaBadge: Badge | null = !u ? null : u.can_edit ? (u.edited_at && !toAnswer ? { label: "Updated ✓", tone: "ok" } : { label: "Action needed", tone: "warn" })
     : { label: u.edited_at ? "Updated ✓" : "Closed", tone: u.edited_at ? "ok" : "muted" };
   const finalBadge: Badge = v.submitted_at ? { label: "Submitted ✓", tone: "ok" }
     : v.can_upload ? { label: `${done.length}/${required.length} ready`, tone: "warn" }
@@ -161,7 +162,8 @@ export default function PublicSubmit({ preview = false }: { preview?: boolean })
       window.scrollTo({ top: 0, behavior: "smooth" });
     } catch (e) { fail(e); } finally { setBusy(false); }
   }
-  const editableCount = u ? u.fields.filter((f) => f.editable).length : 0;
+  const editableCount = u ? u.fields.filter((f) => f.editable && !f.question).length : 0;
+  const questionCount = u ? u.fields.filter((f) => f.question).length : 0;
 
   return (
     <Shell>
@@ -172,8 +174,8 @@ export default function PublicSubmit({ preview = false }: { preview?: boolean })
         <p className="text-sm opacity-80 mt-1">Hi {v.idea.submitter_first_name || "there"}! Everything for your team is on this page. No login is needed.{v.code_required ? " To make changes you'll enter a code we email to your team." : ""} Keep this link private.</p>
         <div className="label mt-5">What to do now</div>
         <div className={`grid gap-3 ${u ? "sm:grid-cols-2" : ""}`}>
-          {u && <TaskTile icon="✎" title="Review your idea" badge={ideaBadge!} attention={u.can_edit && !u.edited_at}
-            text={u.can_edit ? `Check what you submitted and update ${editableCount === 1 ? "1 detail" : `up to ${editableCount} details`}, such as your team.` : UPDATE_REASONS[u.reason] || "Updates are closed."}
+          {u && <TaskTile icon="✎" title="Review your idea" badge={ideaBadge!} attention={u.can_edit && (!u.edited_at || toAnswer > 0)}
+            text={u.can_edit ? `${editableCount ? `Check what you submitted and update ${editableCount === 1 ? "1 detail" : `up to ${editableCount} details`}, such as your team.` : "Check what you submitted."}${questionCount ? ` Answer ${questionCount === 1 ? "a question" : `${questionCount} questions`} from the organisers.` : ""}${toAnswer ? ` ${toAnswer === 1 ? "1 question needs" : `${toAnswer} questions need`} an answer.` : ""}` : UPDATE_REASONS[u.reason] || "Updates are closed."}
             due={u.can_edit ? u.deadline : ""} dueLabel="Update by"
             action={{ label: u.can_edit ? (u.edited_at ? "Review again" : "Review & update") : "View your idea", onClick: () => go("idea") }} />}
           <TaskTile icon="⇪" title={v.title} badge={finalBadge} attention={v.can_upload && !v.submitted_at}
@@ -303,9 +305,24 @@ function IdeaCard({ u, base, session, disabled, preview, onSaved, onError }: { u
         : "No changes to save.");
     } catch (e) { onError(e); } finally { setBusy(false); }
   }
+  const put = (k: string, v: string) => { setVals((x) => ({ ...x, [k]: v })); setSaved(""); };
   const input = (f: UpdField) => {
     const p = { className: "input", disabled, value: vals[f.key] ?? "", maxLength: f.limit,
-      onChange: (e: { target: { value: string } }) => { setVals({ ...vals, [f.key]: e.target.value }); setSaved(""); } };
+      onChange: (e: { target: { value: string } }) => put(f.key, e.target.value) };
+    const cur = vals[f.key] ?? "";
+    const pill = (on: boolean) => `flex items-center gap-2 rounded-lg border px-3 py-2 text-sm cursor-pointer ${on ? "border-brand-500 bg-brand-50 text-brand-800" : "border-line bg-white hover:bg-slate-50"} ${disabled ? "opacity-60 cursor-not-allowed" : ""}`;
+    if (f.kind === "yesno" || (f.kind === "choice" && f.question)) {
+      const opts = f.kind === "yesno" ? ["Yes", "No"] : f.options;
+      return <div className="flex flex-wrap gap-2" role="radiogroup" aria-label={f.label}>{opts.map((o) => (
+        <label key={o} className={pill(cur === o)}><input type="radio" name={f.key} disabled={disabled} checked={cur === o} onChange={() => put(f.key, o)} />{o}</label>))}</div>;
+    }
+    if (f.kind === "multichoice") {
+      const picked = new Set(cur.split(";").map((x) => x.trim()).filter(Boolean));
+      const flip = (o: string) => { const n = new Set(picked); if (n.has(o)) n.delete(o); else n.add(o); put(f.key, f.options.filter((x) => n.has(x)).join("; ")); };
+      return <div className="flex flex-wrap gap-2" aria-label={f.label}>{f.options.map((o) => (
+        <label key={o} className={pill(picked.has(o))}><input type="checkbox" disabled={disabled} checked={picked.has(o)} onChange={() => flip(o)} />{o}</label>))}
+        <span className="w-full text-xs text-muted">Tick all that apply.</span></div>;
+    }
     if (f.kind === "longtext") return <textarea {...p} rows={Math.min(10, Math.max(3, (vals[f.key] ?? "").split("\n").length + 1))} />;
     if (f.kind === "choice") return <select {...p}><option value="">—</option>{f.options.map((o) => <option key={o}>{o}</option>)}</select>;
     if (f.kind === "date") return <input {...p} type="date" />;
@@ -313,8 +330,10 @@ function IdeaCard({ u, base, session, disabled, preview, onSaved, onError }: { u
     return <input {...p} type={f.kind === "link" ? "url" : "text"} placeholder={f.kind === "link" ? "https://…" : ""} />;
   };
   const canChange = (f: UpdField) => f.editable && u.can_edit;
-  const changeable = u.fields.filter(canChange);
-  const asSubmitted = u.fields.filter((f) => !canChange(f));
+  const changeable = u.fields.filter((f) => canChange(f) && !f.question);
+  const questions = u.fields.filter((f) => f.question && u.can_edit);
+  const asSubmitted = u.fields.filter((f) => !canChange(f) && !f.question);
+  const unanswered = questions.filter((f) => f.required && !(vals[f.key] ?? "").trim());
   const field = (f: UpdField) => (
     <div key={f.key}>
       <div className="label">{f.label}{f.required ? <span className="text-rose-600"> *</span> : null}</div>
@@ -324,7 +343,7 @@ function IdeaCard({ u, base, session, disabled, preview, onSaved, onError }: { u
     <div className="space-y-4">
       <div className="card p-6 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="font-semibold text-lg">{changeable.length ? "Update your details" : "Your idea"}</div>
+          <div className="font-semibold text-lg">{changeable.length || questions.length ? "Update your details" : "Your idea"}</div>
           <div className="flex flex-wrap gap-2 text-sm">
             {u.deadline && u.can_edit && <span className={`chip px-3 py-1 ${u.deadline_passed ? "bg-rose-100 text-rose-800" : "bg-brand-50 text-brand-700"}`}>Update by {fmtWhen(u.deadline)}</span>}
             {u.edited_at && <span className="chip px-3 py-1 bg-emerald-100 text-emerald-800">Last updated {fmtWhen(u.edited_at)}</span>}
@@ -337,6 +356,18 @@ function IdeaCard({ u, base, session, disabled, preview, onSaved, onError }: { u
         {saved && !dirty.length && <div className="rounded-lg border border-emerald-200 bg-emerald-50 px-3 py-2 text-sm text-emerald-800">✓ {saved}</div>}
       </div>
 
+      {!u.values_hidden && questions.length > 0 && (
+        <div className="card p-6 space-y-5">
+          <div><div className="font-semibold">Questions from the organisers</div>
+            <p className="text-xs text-muted">Questions marked <span className="text-rose-600">*</span> must be answered before you can save. You can change your answers until updates close.</p></div>
+          {questions.map((f) => (
+            <div key={f.key} className="space-y-1.5">
+              <div className="text-sm font-medium">{f.label}{f.required ? <span className="text-rose-600"> *</span> : null}</div>
+              {f.help && <p className="text-xs text-muted -mt-1">{f.help}</p>}
+              {input(f)}
+            </div>))}
+        </div>)}
+
       {!u.values_hidden && asSubmitted.length > 0 && (
         <div className="card p-6 space-y-4">
           <div><div className="font-semibold">As you submitted it</div>
@@ -348,13 +379,14 @@ function IdeaCard({ u, base, session, disabled, preview, onSaved, onError }: { u
             </div>))}</div>
         </div>)}
 
-      {u.can_edit && changeable.length > 0 && dirty.length > 0 && (
+      {u.can_edit && (changeable.length > 0 || questions.length > 0) && dirty.length > 0 && (
         <div className="sticky bottom-3 z-20">
           <div className="card px-4 py-3 flex flex-wrap items-center justify-between gap-3 shadow-lg ring-1 ring-brand-200">
-            <span className="text-sm font-medium">{dirty.length} unsaved change{dirty.length === 1 ? "" : "s"}: {dirty.map((f) => f.label).join(", ")}</span>
+            <span className="text-sm font-medium">{dirty.length} unsaved change{dirty.length === 1 ? "" : "s"}: {dirty.map((f) => f.label).join(", ")}
+              {unanswered.length > 0 && <span className="block text-xs text-rose-700 font-normal">Still to answer: {unanswered.map((f) => f.label).join(", ")}</span>}</span>
             <span className="flex gap-2">
               <button className="btn-ghost" disabled={busy} onClick={() => { setVals(initial); setSaved(""); }}>Discard</button>
-              <button className="btn-primary !px-5" disabled={disabled || busy} onClick={save}>{busy ? "Saving…" : "Save changes"}</button>
+              <button className="btn-primary !px-5" disabled={disabled || busy || unanswered.length > 0} onClick={save}>{busy ? "Saving…" : "Save changes"}</button>
             </span>
           </div>
         </div>)}

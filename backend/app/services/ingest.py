@@ -23,11 +23,11 @@ def import_spec(db: Session | None) -> Spec:
 
 
 def required_keys(db: Session | None) -> list[str]:
-    return [f.key for f in fields.active(db) if f.required]
+    return [f.key for f in fields.entry(db) if f.required]
 
 
 def _primary_key(db: Session | None) -> str | None:
-    p = fields.primary(fields.active(db))
+    p = fields.primary(fields.entry(db))
     return p.key if p else None
 
 
@@ -178,7 +178,7 @@ def commit(db: Session, path: Path, mapping: dict[str, str | None], actor: User,
     df = read_table(path)
     spec = import_spec(db)
     mapping = {k: v for k, v in mapping.items() if k in spec}
-    form = {f.key: f for f in fields.active(db)}
+    form = {f.key: f for f in fields.entry(db)}
     submission_keys = set(required_keys(db)) or set(form)
     primary = _primary_key(db)
     issues = validate(db, df, mapping, existing_ids(db))

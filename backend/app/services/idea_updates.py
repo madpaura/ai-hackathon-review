@@ -21,6 +21,7 @@ DEFAULT_CONFIG: dict = {
     "deadline": "",      # ISO 8601; after it, changes are refused
     "fields": ["team_name", "team_members"],  # keys teams may change
     "confirm_email": True,  # email the team what they changed, straight away
+    "hidden_fields": [],    # keys left out of "As you submitted it" (fields teams can't change that they don't see)
     "note_md": "Please check the details of your idea below and correct anything that is out of date, "
                "for example who is on your team.",
 }
@@ -43,7 +44,12 @@ def get_config(db: Session) -> dict:
 
 def candidates(db: Session) -> list[fields.FieldDef]:
     """Fields that can be offered for updating: team name and members, then the active entry-form questions."""
-    return TEAM_FIELDS + fields.active(db)
+    return TEAM_FIELDS + fields.entry(db)
+
+
+def questions(db: Session) -> list[fields.FieldDef]:
+    """The organisers' questions (Admin > Final round > Idea updates): asked of every team that may update."""
+    return fields.update_questions(db)
 
 
 def save_config(db: Session, data: dict, actor: str) -> dict:
@@ -59,10 +65,11 @@ def save_config(db: Session, data: dict, actor: str) -> dict:
         except ValueError as e:
             raise HTTPException(400, f"Deadline must be an ISO date-time, e.g. 2026-12-15T18:00:00+05:30 ({e})") from e
     known = {f.key for f in candidates(db)}
-    unknown = [k for k in cfg["fields"] or [] if k not in known]
+    unknown = [k for k in [*(cfg["fields"] or []), *(cfg["hidden_fields"] or [])] if k not in known]
     if unknown:
         raise HTTPException(400, f"Unknown field(s): {', '.join(unknown)}")
     cfg["fields"] = list(dict.fromkeys(cfg["fields"] or []))
+    cfg["hidden_fields"] = list(dict.fromkeys(cfg["hidden_fields"] or []))
     cfg["note_md"] = str(cfg.get("note_md") or "")[:5000]
     row = db.get(AppSetting, "idea_updates")
     if row:
@@ -70,7 +77,7 @@ def save_config(db: Session, data: dict, actor: str) -> dict:
     else:
         db.add(AppSetting(key="idea_updates", value=cfg))
     db.add(AuditEvent(actor_name=actor, action="idea_updates.config",
-                      details={k: cfg[k] for k in ("open", "deadline", "fields", "confirm_email")}))
+                      details={k: cfg[k] for k in ("open", "deadline", "fields", "hidden_fields", "confirm_email")}))
     db.commit()
     return cfg
 
@@ -82,8 +89,9 @@ def deadline_passed(cfg: dict) -> bool:
 
 
 def editable(db: Session, cfg: dict) -> list[fields.FieldDef]:
+    """The chosen fields, then every active organisers' question."""
     allowed = set(cfg.get("fields") or [])
-    return [f for f in candidates(db) if f.key in allowed]
+    return [f for f in candidates(db) if f.key in allowed] + questions(db)
 
 
 def access_state(db: Session, cfg: dict, link: SubmissionLink | None, idea: Idea) -> tuple[bool, str]:
@@ -106,14 +114,16 @@ def view(db: Session, cfg: dict, link: SubmissionLink | None, idea: Idea, show_v
     Without show_values (email code required but not entered yet) only the questions are listed."""
     can, reason = access_state(db, cfg, link, idea)
     allowed = {f.key for f in editable(db, cfg)}
-    shown = [f for f in candidates(db) if f.key in allowed or fields.value(idea, f).strip()]
+    hidden = set(cfg.get("hidden_fields") or [])
+    shown = [f for f in candidates(db) if f.key in allowed or (f.key not in hidden and fields.value(idea, f).strip())]
+    shown += questions(db)
     return {
         "enabled": bool(link and link.edit_enabled), "can_edit": can, "reason": reason,
         "deadline": cfg.get("deadline") or "", "deadline_passed": deadline_passed(cfg), "values_hidden": not show_values,
         "note_md": cfg.get("note_md") or "", "edited_at": _iso(link.edited_at) if link else None,
         "fields": [{"key": f.key, "label": f.label, "help": f.help, "kind": f.kind, "options": list(f.options),
                     "required": f.required, "limit": f.limit, "value": fields.value(idea, f) if show_values else "",
-                    "editable": f.key in allowed} for f in shown],
+                    "editable": f.key in allowed, "question": f.scope == "update"} for f in shown],
     }
 
 
@@ -138,6 +148,18 @@ def _clean(f: fields.FieldDef, raw) -> str:
         raise HTTPException(400, f"{f.label} must be a number")
     if f.kind == "choice" and v not in f.options:
         raise HTTPException(400, f"{f.label} must be one of: {', '.join(f.options)}")
+    if f.kind == "yesno":
+        v = next((o for o in fields.YES_NO if o.lower() == v.lower()), "")
+        if not v:
+            raise HTTPException(400, f"{f.label} must be Yes or No")
+    if f.kind == "multichoice":
+        picked = {p.strip() for p in v.split(";") if p.strip()}
+        bad = picked - set(f.options)
+        if bad:
+            raise HTTPException(400, f"{f.label}: not an option: {', '.join(sorted(bad))}")
+        v = fields.MULTI_SEP.join(o for o in f.options if o in picked)
+        if not v and f.required:
+            raise HTTPException(400, f"{f.label} can't be empty")
     if f.kind == "link" and not re.match(r"^https?://\S+$", v):
         raise HTTPException(400, f"{f.label} must be a link starting with https:// or http://")
     if f.kind == "date":
@@ -156,6 +178,9 @@ def apply(db: Session, cfg: dict, link: SubmissionLink, idea: Idea, values: dict
         raise HTTPException(400, "These details can't be changed: " + ", ".join(refused))
     changes: dict[str, list[str]] = {}
     new = {k: _clean(allowed[k], v) for k, v in values.items()}  # check everything before changing anything
+    missing = [q.label for q in questions(db) if q.required and not new.get(q.key, fields.value(idea, q)).strip()]
+    if missing:
+        raise HTTPException(400, "Please answer: " + ", ".join(missing))
     for k, v in new.items():
         f = allowed[k]
         old = fields.value(idea, f)

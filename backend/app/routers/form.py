@@ -48,6 +48,7 @@ class FieldIn(BaseModel):
     hide_blind: bool = False
     show_in_list: bool = False
     aliases: list[str] = []
+    scope: str = "entry"  # entry | update (asked only on the teams' idea-update page)
 
 
 class FieldPatch(BaseModel):
@@ -67,9 +68,19 @@ class FieldPatch(BaseModel):
 
 def _clean_options(kind: str, options: list[str] | None) -> list[str]:
     opts = list(dict.fromkeys(o.strip()[:200] for o in options or [] if o.strip()))[:100]
-    if kind == "choice" and not opts:
-        raise HTTPException(400, "A choice field needs at least one option")
-    return opts if kind == "choice" else []
+    if kind not in fields.OPTION_KINDS:
+        return []
+    if not opts:
+        raise HTTPException(400, "A choice question needs at least one option")
+    if kind == "multichoice" and any(";" in o for o in opts):
+        raise HTTPException(400, "Options of a multiple-choice question can't contain ';'")
+    return opts
+
+
+def _update_only(f: FormField) -> None:
+    """Questions for the idea-update page are never read by the AI, imported or given a role."""
+    if f.scope == "update":
+        f.show_ai, f.role, f.aliases = False, "", []
 
 
 def _check_role(db: Session, role: str, keep: FormField | None) -> None:
@@ -96,19 +107,22 @@ def create_field(body: FieldIn, db: Session = Depends(get_db), user: User = Depe
     _ensure_seeded(db)
     if body.kind not in fields.KINDS:
         raise HTTPException(400, f"Kind must be one of {', '.join(fields.KINDS)}")
+    if body.scope not in fields.SCOPES:
+        raise HTTPException(400, f"Scope must be one of {', '.join(fields.SCOPES)}")
     try:
         key = fields.check_key(db, body.key) if body.key.strip() else fields.slug(body.label, db)
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
-    _check_role(db, body.role, None)
+    _check_role(db, "" if body.scope == "update" else body.role, None)
     order = (db.scalar(select(func.max(FormField.order))) or 0) + 1
     f = FormField(key=key, label=body.label.strip(), help=body.help.strip(), kind=body.kind,
                   options=_clean_options(body.kind, body.options), required=body.required, max_len=body.max_len,
                   role=body.role, show_ai=body.show_ai, hide_blind=body.hide_blind, show_in_list=body.show_in_list,
-                  aliases=[fields.norm(a) for a in body.aliases if fields.norm(a)], order=order)
+                  aliases=[fields.norm(a) for a in body.aliases if fields.norm(a)], order=order, scope=body.scope)
+    _update_only(f)
     db.add(f)
     db.flush()
-    _audit(db, user, "form.field_create", f, {"kind": f.kind})
+    _audit(db, user, "form.field_create", f, {"kind": f.kind, "scope": f.scope})
     db.commit()
     fields.invalidate(db)
     return fields.out(fields._from_row(f), 0)
@@ -128,7 +142,7 @@ def update_field(field_id: int, body: FieldPatch, db: Session = Depends(get_db),
     kind = changes.get("kind", f.kind)
     if "options" in changes or "kind" in changes:
         changes["options"] = _clean_options(kind, changes.get("options", f.options))
-    if "role" in changes:
+    if "role" in changes and f.scope != "update":
         _check_role(db, changes["role"] or "", f)
     if "aliases" in changes:
         changes["aliases"] = [fields.norm(a) for a in changes["aliases"] or [] if fields.norm(a)]
@@ -137,6 +151,7 @@ def update_field(field_id: int, body: FieldPatch, db: Session = Depends(get_db),
     before = {k: getattr(f, k) for k in changes}
     for k, v in changes.items():
         setattr(f, k, v if v is not None else getattr(f, k))
+    _update_only(f)
     _audit(db, user, "form.field_update", f, {"changes": {k: [before[k], getattr(f, k)] for k in changes
                                                           if before[k] != getattr(f, k)}})
     db.commit()
@@ -150,11 +165,17 @@ class OrderIn(BaseModel):
 
 @router.put("/fields/order")
 def reorder(body: OrderIn, db: Session = Depends(get_db), user: User = Depends(require_admin)):
+    """Reorder some fields (e.g. the entry form, or the update questions) among the places they already hold."""
     rows = {f.id: f for f in db.scalars(select(FormField))}
-    if set(body.ids) != set(rows):
-        raise HTTPException(400, "Send every field id exactly once")
-    for i, fid in enumerate(body.ids, 1):
-        rows[fid].order = i
+    if not body.ids or len(set(body.ids)) != len(body.ids) or any(i not in rows for i in body.ids):
+        raise HTTPException(400, "Send each field id once")
+    slots = sorted(rows[i].order or 0 for i in body.ids)
+    if len(set(slots)) != len(slots):  # older data with equal orders: renumber everything first
+        for n, f in enumerate(sorted(rows.values(), key=lambda f: (f.order or 0, f.id)), 1):
+            f.order = n
+        slots = sorted(rows[i].order for i in body.ids)
+    for slot, fid in zip(slots, body.ids):
+        rows[fid].order = slot
     db.add(AuditEvent(actor_name=user.username, action="form.field_order", target="entry form",
                       details={"keys": [rows[i].key for i in body.ids]}))
     db.commit()

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { api } from "../api";
 import { Link } from "react-router-dom";
 import { ErrorNote, Markdown, fmtDate } from "../components/ui";
+import { FORM_KIND_LABELS, FieldDialog, useFormFields, type FormFieldDef } from "../components/FormFields";
 
 interface Cfg {
   portal_open: boolean; deadline: string; allow_late: boolean; title: string; guidelines_md: string;
@@ -126,8 +127,56 @@ export default function FinalRoundSetup() {
   );
 }
 
-interface UpdCfg { open: boolean; deadline: string; fields: string[]; note_md: string; confirm_email?: boolean }
+interface UpdCfg { open: boolean; deadline: string; fields: string[]; note_md: string; confirm_email?: boolean; hidden_fields?: string[] }
 interface Candidate { key: string; label: string; kind: string; builtin: boolean; team: boolean }
+
+/** The organisers' questions (yes/no, single or multiple choice, …) asked of every team that may update its idea. */
+function UpdateQuestions() {
+  const { fields, meta, reload } = useFormFields();
+  const qs = fields.filter((f) => f.scope === "update");
+  const [edit, setEdit] = useState<FormFieldDef | "new" | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [msg, setMsg] = useState("");
+  async function run(fn: () => Promise<unknown>, note = "") {
+    setErr(null); setMsg("");
+    try { await fn(); await reload(); setMsg(note); } catch (e) { setErr((e as Error).message); }
+  }
+  const move = (i: number, d: -1 | 1) => {
+    const ids = qs.map((q) => q.id as number); const j = i + d;
+    if (j < 0 || j >= ids.length) return;
+    [ids[i], ids[j]] = [ids[j], ids[i]];
+    run(() => api.put("/api/form/fields/order", { ids }));
+  };
+  if (!meta) return null;
+  return (
+    <div className="rounded-lg border border-line p-3 space-y-2">
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <div><div className="font-medium">Questions for teams</div>
+          <p className="text-xs text-muted max-w-3xl">Asked of every team that may update, below their details (switched-on questions are always asked). Answers are saved on the idea: they appear as columns in Shortlisting and Final Round, on the idea page and in the Excel export,
+            and emails can use them as <code>{"{{f_<key>}}"}</code>. They are not on the entry form and the AI does not read them.</p></div>
+        <button className="btn-primary" onClick={() => setEdit("new")}>+ Add question</button>
+      </div>
+      {qs.length > 0 ? <table className="w-full text-sm"><tbody>{qs.map((q, i) => (
+        <tr key={q.key} className={`border-t border-line align-top ${q.active ? "" : "opacity-55"}`}>
+          <td className="py-1.5 w-16 whitespace-nowrap"><button className="btn-ghost !px-1.5 !py-0.5" disabled={i === 0} onClick={() => move(i, -1)} title="Move up">↑</button>
+            <button className="btn-ghost !px-1.5 !py-0.5" disabled={i === qs.length - 1} onClick={() => move(i, 1)} title="Move down">↓</button></td>
+          <td className="py-1.5 pr-3"><div className="font-medium">{q.label}{q.required && <span className="text-rose-600" title="Required"> *</span>}{!q.active && <span className="ml-1.5 chip bg-amber-100 text-amber-800">off</span>}</div>
+            <div className="text-xs text-muted"><span className="font-mono">{`{{${q.data_key}}}`}</span>{q.options.length > 0 && <> · {q.options.join(" / ")}</>}</div></td>
+          <td className="py-1.5 pr-3 whitespace-nowrap text-xs">{FORM_KIND_LABELS[q.kind] ?? q.kind}</td>
+          <td className="py-1.5 pr-3 whitespace-nowrap text-xs text-muted tabular-nums">{q.filled ?? 0} answered</td>
+          <td className="py-1.5 text-right whitespace-nowrap">
+            <button className="btn-ghost !py-1" onClick={() => setEdit(q)}>Edit</button>
+            <button className="btn-ghost !py-1" onClick={() => run(() => api.patch(`/api/form/fields/${q.id}`, { active: !q.active }), q.active ? `"${q.label}" is no longer asked; its answers are kept.` : `"${q.label}" is asked again.`)}>{q.active ? "Switch off" : "Switch on"}</button>
+            {!q.filled && <button className="btn-ghost !py-1 !text-rose-700" onClick={() => run(() => api.del(`/api/form/fields/${q.id}`), `"${q.label}" deleted.`)}>Delete</button>}
+          </td>
+        </tr>))}</tbody></table>
+        : <p className="text-sm text-muted">No questions yet. Add one to ask teams, e.g. "Will you attend the finale onsite?" (Yes / No) or "Which platforms does your solution run on?" (multiple choice).</p>}
+      <ErrorNote error={err} />{msg && <div className="text-sm text-emerald-700">{msg}</div>}
+      {edit && <FieldDialog scope="update" field={edit === "new" ? null : edit} meta={meta} onClose={() => setEdit(null)}
+        onSaved={async (note) => { setEdit(null); await reload(); setMsg(note); }} />}
+    </div>
+  );
+}
 
 /** Idea updates: which fields teams may correct, and when. Saved separately from the final-round setup. */
 function IdeaUpdatesSetup() {
@@ -147,6 +196,9 @@ function IdeaUpdatesSetup() {
   }
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
   const toggle = (k: string, on: boolean) => set({ fields: on ? [...cfg.fields, k] : cfg.fields.filter((x) => x !== k) });
+  const hidden = cfg.hidden_fields ?? [];
+  const readOnly = cands.filter((c) => !cfg.fields.includes(c.key));
+  const show = (k: string, on: boolean) => set({ hidden_fields: on ? hidden.filter((x) => x !== k) : [...hidden, k] });
   return (
     <div className={`card p-4 space-y-3 ${cfg.open ? "border-emerald-300" : ""}`}>
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -168,6 +220,14 @@ function IdeaUpdatesSetup() {
             <span>{c.label}</span>{c.team ? <span className="text-[11px] text-muted">team</span> : null}</label>))}</div>
         <p className="text-xs text-muted mt-1">Teams see their whole submission; only the ticked fields can be edited. Every change is kept in the idea's timeline with the value before and after.
           Changing a question the AI reads does not rescore the idea by itself. Email address and Project ID can never be changed by teams.</p></div>
+      {cfg.hidden_fields !== undefined && <div><div className="flex items-center justify-between"><div className="label">Shown to teams under "As you submitted it"</div>
+          <span className="text-xs space-x-2"><button className="text-brand-700 hover:underline" onClick={() => set({ hidden_fields: [] })}>all</button>
+            <button className="text-brand-700 hover:underline" onClick={() => set({ hidden_fields: readOnly.map((c) => c.key) })}>none</button></span></div>
+        <div className="grid sm:grid-cols-2 md:grid-cols-3 gap-x-4 gap-y-1">{readOnly.map((c) => (
+          <label key={c.key} className="flex items-center gap-2 text-sm"><input type="checkbox" checked={!hidden.includes(c.key)} onChange={(e) => show(c.key, e.target.checked)} />
+            <span>{c.label}</span></label>))}</div>
+        <p className="text-xs text-muted mt-1">The parts of their submission teams can read but not change. Unticked ones are left out of the team's page (they stay on the idea for the panel). Fields teams can change are always shown, and empty fields never are.</p></div>}
+      <UpdateQuestions />
       <div><label className="label">Message shown above the fields (Markdown)</label>
         <textarea className="input" rows={3} value={cfg.note_md} onChange={(e) => set({ note_md: e.target.value })} /></div>
       {cfg.confirm_email !== undefined && <label className="flex gap-2 items-start text-sm"><input type="checkbox" className="mt-1" checked={cfg.confirm_email} onChange={(e) => set({ confirm_email: e.target.checked })} />

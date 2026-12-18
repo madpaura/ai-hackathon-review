@@ -160,10 +160,14 @@ def test_added_field_flows_everywhere(client, admin_headers):
     assert client.delete(f"/api/form/fields/{new['id']}", headers=H).status_code == 200
 
 
-def test_reorder_needs_every_field(client, admin_headers):
+def test_reorder_some_fields_keeps_the_others_in_place(client, admin_headers):
     H = admin_headers
     fl = client.get("/api/form/fields", headers=H).json()["fields"]
     ids = [f["id"] for f in fl]
-    assert client.put("/api/form/fields/order", json={"ids": ids[:-1]}, headers=H).status_code == 400
+    assert client.put("/api/form/fields/order", json={"ids": [ids[0], ids[0]]}, headers=H).status_code == 400
+    assert client.put("/api/form/fields/order", json={"ids": [999999]}, headers=H).status_code == 400
+    # swap the first two only: the rest stay where they were
+    assert client.put("/api/form/fields/order", json={"ids": [ids[1], ids[0]]}, headers=H).status_code == 200
+    assert [f["id"] for f in client.get("/api/form/fields", headers=H).json()["fields"]] == [ids[1], ids[0], *ids[2:]]
     assert client.put("/api/form/fields/order", json={"ids": ids}, headers=H).status_code == 200
     assert [f["id"] for f in client.get("/api/form/fields", headers=H).json()["fields"]] == ids

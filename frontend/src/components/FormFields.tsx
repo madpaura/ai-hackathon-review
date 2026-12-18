@@ -7,13 +7,17 @@ export interface FormFieldDef {
   id: number | null; key: string; data_key: string; label: string; help: string; kind: string; options: string[];
   required: boolean; max_len: number; limit: number; builtin: boolean; role: string; show_ai: boolean; hide_blind: boolean;
   show_in_list: boolean; aliases: string[]; order: number; active: boolean; filled?: number;
+  scope: "entry" | "update";  // update: asked only on the teams' idea-update page
 }
 export interface FormValue { key: string; data_key: string; label: string; kind: string; role: string; value: string; hidden: boolean }
-interface FieldsResp { fields: FormFieldDef[]; kinds: string[]; kind_limits: Record<string, number>; roles: { key: string; label: string }[] }
+export interface FieldsResp { fields: FormFieldDef[]; kinds: string[]; kind_limits: Record<string, number>; roles: { key: string; label: string }[] }
 
 export const FORM_KIND_LABELS: Record<string, string> = {
-  text: "Short text", longtext: "Long text", number: "Number", choice: "Choice (one of a list)", link: "Link", date: "Date",
+  text: "Short text", longtext: "Long text", number: "Number", choice: "Single choice (one of a list)",
+  multichoice: "Multiple choice (any of a list)", yesno: "Yes / No", link: "Link", date: "Date",
 };
+const OPTION_KINDS = ["choice", "multichoice"];
+const QUESTION_KINDS = ["yesno", "choice", "multichoice", "text", "longtext", "number", "date", "link"];
 
 export function useFormFields() {
   const [data, setData] = useState<FieldsResp | null>(null);
@@ -39,12 +43,12 @@ export function FormAnswer({ kind, value }: { kind: string; value: string }) {
   return <span className="whitespace-pre-wrap">{value}</span>;
 }
 
-type Draft = Omit<FormFieldDef, "id" | "data_key" | "limit" | "builtin" | "order" | "active" | "filled"> & { aliasText: string; optionText: string };
+type Draft = Omit<FormFieldDef, "id" | "data_key" | "limit" | "builtin" | "order" | "active" | "filled" | "scope"> & { aliasText: string; optionText: string };
 
-function toDraft(f?: FormFieldDef): Draft {
+function toDraft(f?: FormFieldDef, scope: "entry" | "update" = "entry"): Draft {
   return {
-    key: f?.key ?? "", label: f?.label ?? "", help: f?.help ?? "", kind: f?.kind ?? "longtext", options: f?.options ?? [],
-    required: f?.required ?? false, max_len: f?.max_len ?? 0, role: f?.role ?? "", show_ai: f?.show_ai ?? true,
+    key: f?.key ?? "", label: f?.label ?? "", help: f?.help ?? "", kind: f?.kind ?? (scope === "update" ? "yesno" : "longtext"), options: f?.options ?? [],
+    required: f?.required ?? false, max_len: f?.max_len ?? 0, role: f?.role ?? "", show_ai: f?.show_ai ?? scope === "entry",
     hide_blind: f?.hide_blind ?? false, show_in_list: f?.show_in_list ?? false, aliases: f?.aliases ?? [],
     aliasText: (f?.aliases ?? []).join(", "), optionText: (f?.options ?? []).join("\n"),
   };
@@ -52,7 +56,8 @@ function toDraft(f?: FormFieldDef): Draft {
 
 /** Admin > Entry form: the questions every idea answers. */
 export function FormFieldsEditor() {
-  const { fields, meta, reload } = useFormFields();
+  const { fields: all, meta, reload } = useFormFields();
+  const fields = all.filter((f) => (f.scope ?? "entry") === "entry");
   const [edit, setEdit] = useState<FormFieldDef | "new" | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [msg, setMsg] = useState("");
@@ -97,7 +102,7 @@ export function FormFieldsEditor() {
                 <td className="py-2 pr-3 min-w-[240px]"><div className="font-medium">{f.label}{f.required && <span className="text-rose-600" title="Required"> *</span>}</div>
                   <div className="text-xs text-muted font-mono">{f.key}{f.builtin && <span className="ml-1.5 chip bg-slate-100 text-slate-600 font-sans">built-in</span>}{!f.active && <span className="ml-1.5 chip bg-amber-100 text-amber-800 font-sans">off</span>}</div>
                   {f.help && <div className="text-xs text-muted mt-0.5">{f.help}</div>}</td>
-                <td className="py-2 pr-3 whitespace-nowrap">{FORM_KIND_LABELS[f.kind] ?? f.kind}{f.kind === "choice" && <div className="text-xs text-muted">{f.options.length} options</div>}</td>
+                <td className="py-2 pr-3 whitespace-nowrap">{FORM_KIND_LABELS[f.kind] ?? f.kind}{OPTION_KINDS.includes(f.kind) && <div className="text-xs text-muted">{f.options.length} options</div>}</td>
                 <td className="py-2 pr-3 text-xs">{f.role ? roleLabel[f.role] ?? f.role : <span className="text-muted">—</span>}</td>
                 <td className="py-2 pr-3"><div className="flex flex-wrap gap-1 text-[11px]">
                   {f.show_ai && <span className="chip bg-violet-100 text-violet-800" title="The AI reads this answer when scoring">AI</span>}
@@ -112,7 +117,7 @@ export function FormFieldsEditor() {
               </tr>))}</tbody>
           </table>
         </div>
-        <p className="text-xs text-muted">Imports match spreadsheet columns to these questions by their label or the extra column names set on each question. Questions switched off keep their answers and come back when switched on.</p>
+        <p className="text-xs text-muted">Questions asked only when teams update their idea are managed in Admin → Final round → Idea updates. Imports match spreadsheet columns to these questions by their label or the extra column names set on each question. Questions switched off keep their answers and come back when switched on.</p>
       </div>
       {edit && meta && <FieldDialog field={edit === "new" ? null : edit} meta={meta} onClose={() => setEdit(null)}
         onSaved={async (note) => { setEdit(null); await reload(); setMsg(note); }} />}
@@ -120,12 +125,13 @@ export function FormFieldsEditor() {
   );
 }
 
-function FieldDialog({ field, meta, onClose, onSaved }: { field: FormFieldDef | null; meta: FieldsResp; onClose: () => void; onSaved: (note: string) => void }) {
-  const [d, setD] = useState<Draft>(toDraft(field ?? undefined));
+export function FieldDialog({ field, meta, onClose, onSaved, scope = "entry" }: { field: FormFieldDef | null; meta: FieldsResp; onClose: () => void; onSaved: (note: string) => void; scope?: "entry" | "update" }) {
+  const [d, setD] = useState<Draft>(toDraft(field ?? undefined, scope));
+  const upd = scope === "update";
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const set = (p: Partial<Draft>) => setD((x) => ({ ...x, ...p }));
-  const kinds = field?.builtin ? ["text", "longtext"] : meta.kinds;
+  const kinds = field?.builtin ? ["text", "longtext"] : upd ? QUESTION_KINDS.filter((k) => meta.kinds.includes(k)) : meta.kinds;
   const taken = Object.fromEntries(meta.fields.filter((f) => f.role && f.key !== field?.key).map((f) => [f.role, f.label]));
 
   async function save() {
@@ -138,40 +144,43 @@ function FieldDialog({ field, meta, onClose, onSaved }: { field: FormFieldDef | 
     };
     try {
       if (field) await api.patch(`/api/form/fields/${field.id}`, body);
-      else await api.post("/api/form/fields", { ...body, key: d.key });
+      else await api.post("/api/form/fields", { ...body, key: d.key, scope });
+      if (upd) { onSaved(`"${d.label}" saved.`); return; }
       const aiChanged = !field || field.label !== d.label || field.show_ai !== d.show_ai;
       onSaved(`"${d.label}" saved.${aiChanged && d.show_ai ? " Existing AI results stay as they are; re-run scoring from Shortlisting to include this change." : ""}`);
     } catch (e) { setErr((e as Error).message); setBusy(false); }
   }
 
   return (
-    <Modal open title={field ? `Edit "${field.label}"` : "Add a question"} onClose={onClose}>
+    <Modal open title={field ? `Edit "${field.label}"` : upd ? "Add a question for teams" : "Add a question"} onClose={onClose}>
       <div className="space-y-3 text-sm">
         <div><label className="label">Question</label><input className="input" value={d.label} maxLength={200} onChange={(e) => set({ label: e.target.value })} placeholder="e.g. Which data sources will you use?" autoFocus /></div>
-        <div><label className="label">Help text for entrants</label><textarea className="input" rows={2} value={d.help} onChange={(e) => set({ help: e.target.value })} placeholder="Optional: what a good answer covers" /></div>
+        <div><label className="label">Help text for {upd ? "teams" : "entrants"}</label><textarea className="input" rows={2} value={d.help} onChange={(e) => set({ help: e.target.value })} placeholder="Optional: what a good answer covers" /></div>
         <div className="grid grid-cols-2 gap-3">
           <div><label className="label">Type</label>
             <select className="input" value={d.kind} onChange={(e) => set({ kind: e.target.value })}>{kinds.map((k) => <option key={k} value={k}>{FORM_KIND_LABELS[k] ?? k}</option>)}</select>
             {field?.builtin && <div className="text-xs text-muted mt-1">Built-in questions are always text.</div>}</div>
-          <div><label className="label">Maximum length</label>
-            <input className="input" type="number" min={0} value={d.max_len || ""} placeholder={`${meta.kind_limits[d.kind] ?? ""} (default)`} onChange={(e) => set({ max_len: Number(e.target.value) || 0 })} /></div>
+          {!["yesno", "choice", "multichoice", "date"].includes(d.kind) && <div><label className="label">Maximum length</label>
+            <input className="input" type="number" min={0} value={d.max_len || ""} placeholder={`${meta.kind_limits[d.kind] ?? ""} (default)`} onChange={(e) => set({ max_len: Number(e.target.value) || 0 })} /></div>}
         </div>
-        {d.kind === "choice" && <div><label className="label">Options (one per line)</label><textarea className="input" rows={4} value={d.optionText} onChange={(e) => set({ optionText: e.target.value })} /></div>}
+        {OPTION_KINDS.includes(d.kind) && <div><label className="label">Options (one per line)</label><textarea className="input" rows={4} value={d.optionText} onChange={(e) => set({ optionText: e.target.value })} />
+          <div className="text-xs text-muted mt-1">{d.kind === "multichoice" ? "Teams can tick any number of these. An answer is stored as the ticked options joined by \"; \"." : "Teams pick exactly one."}{field?.filled ? " Removing or renaming an option doesn't change answers already given." : ""}</div></div>}
+        {d.kind === "yesno" && <div className="text-xs text-muted">Teams answer Yes or No.</div>}
         {!field && <div><label className="label">Key</label><input className="input font-mono" value={d.key} onChange={(e) => set({ key: e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, "") })} placeholder="made from the question if empty" />
           <div className="text-xs text-muted mt-1">Used in emails as <code>{`{{f_${d.key || "key"}}}`}</code>. Can't be changed later.</div></div>}
-        <div><label className="label">Used as</label>
+        {!upd && <div><label className="label">Used as</label>
           <select className="input" value={d.role} onChange={(e) => set({ role: e.target.value })}>
             <option value="">Nothing special</option>
             {meta.roles.map((r) => <option key={r.key} value={r.key}>{r.label}{taken[r.key] ? ` (now: ${taken[r.key]})` : ""}</option>)}</select>
-          <div className="text-xs text-muted mt-1">Some steps need a particular answer: the main description is the idea's title until the AI writes one and is used for themes; the final round checks the work against the expected impact and the build plan. Each role belongs to one question.</div></div>
+          <div className="text-xs text-muted mt-1">Some steps need a particular answer: the main description is the idea's title until the AI writes one and is used for themes; the final round checks the work against the expected impact and the build plan. Each role belongs to one question.</div></div>}
         <div className="space-y-1.5">
-          <label className="flex items-center gap-2"><input type="checkbox" checked={d.required} onChange={(e) => set({ required: e.target.checked })} />Required: an import of new ideas must have this column</label>
-          <label className="flex items-center gap-2"><input type="checkbox" checked={d.show_ai} onChange={(e) => set({ show_ai: e.target.checked })} />The AI reads this answer when scoring</label>
+          <label className="flex items-center gap-2"><input type="checkbox" checked={d.required} onChange={(e) => set({ required: e.target.checked })} />{upd ? "Required: teams must answer before they can save any change" : "Required: an import of new ideas must have this column"}</label>
+          {!upd && <label className="flex items-center gap-2"><input type="checkbox" checked={d.show_ai} onChange={(e) => set({ show_ai: e.target.checked })} />The AI reads this answer when scoring</label>}
           <label className="flex items-center gap-2"><input type="checkbox" checked={d.hide_blind} onChange={(e) => set({ hide_blind: e.target.checked })} />Hide from reviewers in blind review</label>
           <label className="flex items-center gap-2"><input type="checkbox" checked={d.show_in_list} onChange={(e) => set({ show_in_list: e.target.checked })} />Show as a column in the Essential view of Shortlisting</label>
         </div>
-        <div><label className="label">Other spreadsheet column names</label><input className="input" value={d.aliasText} onChange={(e) => set({ aliasText: e.target.value })} placeholder="comma separated; end with * to match the start of a name" />
-          <div className="text-xs text-muted mt-1">Imports match a column by the question itself or by one of these names (case and punctuation are ignored).</div></div>
+        {!upd && <div><label className="label">Other spreadsheet column names</label><input className="input" value={d.aliasText} onChange={(e) => set({ aliasText: e.target.value })} placeholder="comma separated; end with * to match the start of a name" />
+          <div className="text-xs text-muted mt-1">Imports match a column by the question itself or by one of these names (case and punctuation are ignored).</div></div>}
         <ErrorNote error={err} />
         <div className="flex justify-end gap-2"><button className="btn-ghost" onClick={onClose}>Cancel</button>
           <button className="btn-primary" disabled={busy || !d.label.trim()} onClick={save}>{field ? "Save" : "Add question"}</button></div>

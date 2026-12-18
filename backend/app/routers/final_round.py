@@ -17,7 +17,7 @@ from ..deps import get_idea
 from ..config import get_settings
 from ..models import Attachment, AuditEvent, Idea, SubmissionActivity, SubmissionLink, User, now
 from ..services import final_round as fr
-from ..services import guard, idea_updates, jobs, notify
+from ..services import fields, guard, idea_updates, jobs, notify
 from ..state import PHASE2_STATES
 
 admin = APIRouter(prefix="/api/final-round", tags=["final-round"])
@@ -60,7 +60,7 @@ def list_links(db: Session = Depends(get_db), _: User = Depends(require_reviewer
                     "edit_enabled": bool(lk and lk.edit_enabled), "can_edit": can_edit, "edit_reason": edit_reason,
                     "edited_at": fr.iso(lk.edited_at) if lk else None})
     return {"updates": {"open": ucfg["open"], "deadline": ucfg["deadline"],
-                        "deadline_passed": idea_updates.deadline_passed(ucfg), "fields": len(ucfg["fields"])},
+                        "deadline_passed": idea_updates.deadline_passed(ucfg), "fields": len(idea_updates.editable(db, ucfg))},
             "portal_open": cfg["portal_open"], "deadline": cfg["deadline"], "deadline_passed": fr.deadline_passed(cfg),
             "require_email_code": cfg["require_email_code"], "lock_after_submit": cfg["lock_after_submit"],
             "proxy_hint": _proxy_hint(db), "links": out}
@@ -103,6 +103,7 @@ def get_updates_config(db: Session = Depends(get_db), _: User = Depends(require_
     return {"config": idea_updates.get_config(db),
             "candidates": [{"key": f.key, "label": f.label, "kind": f.kind, "builtin": f.builtin,
                             "team": f in idea_updates.TEAM_FIELDS} for f in idea_updates.candidates(db)],
+            "questions": [fields.out(f) for f in fields.all_defs(db) if f.scope == "update"],
             "email_ready": notify.email_ready(db)}
 
 
@@ -246,7 +247,7 @@ def preview(idea_id: int, db: Session = Depends(get_db), user: User = Depends(re
     can_edit, reason = idea_updates.access_state(db, ucfg, link, idea)
     out["preview"] = {"link_exists": exists, "link_active": bool(link.active), "visits": link.access_count or 0,
                       "updates": {"allowed": bool(link.edit_enabled), "open": bool(ucfg["open"]), "can_edit": can_edit,
-                                  "reason": reason, "fields": len(ucfg["fields"] or [])},
+                                  "reason": reason, "fields": len(idea_updates.editable(db, ucfg))},
                       "code_required": bool(cfg.get("require_email_code"))}
     return out
 
